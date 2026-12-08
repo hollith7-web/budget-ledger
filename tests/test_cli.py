@@ -59,6 +59,28 @@ class LedgerCliTests(unittest.TestCase):
         self.register("food", "transport", "rent", "salary")
         self.assertIn("imported=5", self.run_cli("import", "--from", str(EXAMPLE)).stdout)
 
+    def test_search_unknown_category_and_empty_registered_category(self) -> None:
+        self.register("food")
+        self.assertIn("데이터 없음", self.run_cli("search", "--category", "food").stdout)
+        error = self.run_cli("search", "--category", "foood", code=1)
+        self.assertIn("등록되지 않은 카테고리", error.stderr)
+
+    def test_export_preserves_existing_backup(self) -> None:
+        self.run_cli("backup")
+        archive, = (self.data / "backups").glob("ledger_*.zip")
+        original = archive.read_bytes()
+        self.run_cli("export", "--month", "2024-01", "--out", str(archive), code=1)
+        self.assertEqual(archive.read_bytes(), original)
+
+    def test_list_limit_stops_before_decoding_next_record(self) -> None:
+        self.register("food")
+        first = self.add("2024-01-15")
+        with self.files.transactions.open("a", encoding="utf-8") as stream:
+            stream.write("invalid JSON\n")
+        self.assertIn(first, self.run_cli("list", "--limit", "1").stdout)
+        error = self.run_cli("list", "--limit", "2", code=1)
+        self.assertIn("transactions.jsonl 2행", error.stderr)
+
     def test_all_help_commands_before_initialization(self) -> None:
         command_paths = ("", "add", "list", "search", "summary", "update", "delete", "import", "export", "backup",
                          "budget", "budget set", "budget get", "category", "category add", "category list",

@@ -15,7 +15,7 @@ from typing import ParamSpec
 from .formatting import printable, print_transactions
 from .models import (
     DateWindow, LedgerError, TransactionDetails, TransactionFilter, positive_int, split_tags,
-    valid_category, valid_date, valid_month, valid_type,
+    valid_date, valid_month, valid_type,
 )
 from .service import LedgerService, require_category
 from .storage import DataFiles
@@ -96,15 +96,16 @@ def list_transactions(service: LedgerService, args: argparse.Namespace) -> None:
 
 
 def search(service: LedgerService, args: argparse.Namespace) -> None:
+    categories = service.categories()
     criteria = TransactionFilter(
         window=date_window(args),
-        category=valid_category(args.category) if args.category is not None else None,
+        category=require_category(args.category, categories) if args.category is not None else None,
         type=valid_type(args.type) if args.type is not None else None,
         query=args.q,
         tag=args.tag.strip() if args.tag is not None else None,
     )
     with closing(service.search(criteria)) as rows:
-        print_transactions(rows, service.categories())
+        print_transactions(rows, categories)
 
 
 def update(service: LedgerService, args: argparse.Namespace) -> None:

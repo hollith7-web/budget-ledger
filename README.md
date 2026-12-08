@@ -258,7 +258,7 @@ date,type,category,amount,memo,tags
 
 ## 검증 결과
 
-Windows의 Python 3.12에서 CLI 통합 테스트 **13개**를 통과했습니다. 테스트는 `TemporaryDirectory`로 실행마다 데이터를 분리하고, 실제 명령의 stdout·stderr·종료 코드와 저장 파일을 검사합니다. [테스트 전체 코드](tests/test_cli.py)
+Windows의 Python 3.12에서 초기 제출본의 CLI 테스트 13개에 리뷰 사례 3개를 추가해 **16개**를 검증했습니다. 테스트는 `TemporaryDirectory`로 실행마다 데이터를 분리하고, 실제 명령의 stdout·stderr·종료 코드와 저장 파일을 검사합니다. [테스트 전체 코드](tests/test_cli.py)
 
 ```text
 python -m unittest discover -s tests -v
@@ -281,8 +281,25 @@ python -m unittest discover -s tests -v
 | 날짜 | 변경 | 평가에서 확인할 내용 |
 | --- | --- | --- |
 | 2026-12-08 | [최초 구현 및 제출](https://github.com/hollith7-web/budget-ledger/commit/6a9c71eedd0b523e0fcd8cae7fae297015de4e44) | CLI·모델·서비스·저장소를 작성하고 필수 10개와 보너스 4개를 구현했습니다. 샘플 CSV, 통합 테스트, 동료평가 문답을 함께 올렸습니다. |
-| 2026-12-08 | README 평가 절차 보강 | 요구사항 대응표에 확인 기준을 연결하고, 샘플 거래부터 실패 전후 해시 비교·백업 복구까지 실행 순서와 예상 결과를 기록했습니다. |
+| 2026-12-08 | [README 평가 절차 보강](https://github.com/hollith7-web/budget-ledger/commit/b48ea048d771954a51f9a87c2e96d9e8a216d250) | 요구사항 대응표에 확인 기준을 연결하고, 샘플 거래부터 실패 전후 해시 비교·백업 복구까지 실행 순서와 예상 결과를 기록했습니다. |
+| 2026-12-08 | 과제 원문 대조 리뷰 | 미등록 카테고리 검색과 백업 덮어쓰기를 수정했습니다. 두 오류의 회귀 테스트와 목록 스트리밍의 중단 지점을 확인하는 테스트를 추가했습니다. |
 
 구현 과정에서 먼저 거래 입력과 저장 계약을 정하고, 최신순 조회를 위해 쓰기 시점에 정렬을 유지하도록 했습니다. 그 위에 검색·월별 집계·예산을 추가한 뒤, CSV 일괄 등록과 수정·삭제의 실패 경로를 임시 파일 교체로 처리했습니다. 마지막으로 반복 거래·백업을 같은 저장 정책에 연결하고 실제 CLI 테스트를 작성했습니다. [전체 Git 커밋 이력](https://github.com/hollith7-web/budget-ledger/commits/main/)
 
 발표와 질의응답을 연습할 때는 코드 예시와 예상 문답 12개를 정리한 [동료평가 가이드](docs/peer-review.md)를 참고할 수 있습니다.
+
+### 동료평가에서 재현할 리뷰 결과
+
+| 과제의 평가 기준 | 수정 전 관찰 | 현재 동작과 검증 근거 |
+| --- | --- | --- |
+| 존재하지 않는 카테고리 입력 검증 | `food`만 등록한 뒤 `search --category foood`를 실행하면 ‘거래 데이터 없음’과 종료 코드 0을 반환했습니다. | 오타는 등록되지 않은 이름이라는 오류와 해결 힌트, 종료 코드 1을 반환합니다. 등록된 `food`에 거래가 0건인 경우에는 정상 종료합니다. 두 경우를 같은 테스트에서 대조합니다. |
+| 백업을 통한 복구 가능성 | `backup`이 생성한 ZIP을 `export --out`에 지정하면 정상 종료하며 백업을 CSV로 교체했습니다. | 데이터 폴더의 백업 경로를 확인해 해당 출력을 거부합니다. 종료 코드 1과 실행 전후 ZIP 전체 바이트의 일치를 검사합니다. |
+| 제너레이터의 읽기 중단 | 기존 최신순·건수 검사는 화면 결과를 확인했습니다. 추가 행을 실제로 해석하는지는 별도 실험이 필요했습니다. | 임시 거래 파일의 정상 첫 행 뒤에 손상된 둘째 행을 붙였습니다. `--limit 1`은 첫 거래를 반환하고 정상 종료하며, `--limit 2`는 둘째 행에서 파일명·행 번호와 함께 오류를 반환합니다. |
+
+세 사례만 골라 실행하려면 저장소 루트에서 다음 명령을 사용합니다. 각 테스트가 임시 폴더를 생성하므로 평가자가 백업이나 거래 파일을 직접 변경할 필요가 없습니다.
+
+```text
+python -m unittest discover -s tests -k unknown_category -v
+python -m unittest discover -s tests -k preserves_existing_backup -v
+python -m unittest discover -s tests -k stops_before_decoding -v
+```

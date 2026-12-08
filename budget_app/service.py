@@ -171,6 +171,9 @@ class LedgerService:
 
     def export_csv(self, target: Path, window: DateWindow) -> int:
         self.files.check_csv_path(target)
+        destination = target.resolve()
+        if destination.parent == (self.files.directory / "backups").resolve() and destination.match("ledger_*.zip"):
+            raise LedgerError("백업 ZIP을 CSV로 덮어쓸 수 없습니다.", "--out에 별도의 CSV 파일 이름을 지정하세요.")
         count = 0
         with atomic_path(target) as staged:
             with staged.open("w", encoding="utf-8", newline="") as stream:
