@@ -189,7 +189,7 @@ flowchart LR
 
 ### 최신순을 유지하는 제너레이터
 
-정렬 키는 **거래일, 등록 시각, ID**입니다. 쓰기 과정에서 기존 정렬 흐름과 새 거래 흐름을 `heapq.merge`로 병합해 저장 순서를 유지합니다. `read_rows()`는 JSONL을 한 줄 읽고 해석해 `yield`하며, `iter_transactions()`가 거래 하나씩 전달합니다. 아래 조회는 N건까지만 요청하고 `closing`으로 읽던 파일을 닫습니다. [목록 조회 코드](budget_app/cli.py#L92)
+정렬 키는 **거래일, 등록 시각, ID**입니다. 쓰기 과정에서 기존 정렬 흐름과 새 거래 흐름을 `heapq.merge`로 병합해 저장 순서를 유지합니다. `read_rows()`는 JSONL을 한 줄 읽고 해석해 `yield`하며, `iter_transactions()`가 거래 하나씩 전달합니다. 아래 조회는 N건까지만 요청하고 `closing`으로 읽던 파일을 닫습니다. [목록 조회 코드](budget_app/cli.py#L94)
 
 ```python
 with closing(service.repository.iter_transactions()) as rows:
@@ -208,7 +208,7 @@ with closing(service.repository.iter_transactions()) as rows:
 
 `Transaction`은 `@dataclass(frozen=True)`로 정의합니다. 수정은 `dataclasses.replace()`로 변경본을 만들고 기존 ID를 유지합니다. `Literal["income", "expense"]`, `amount: int`, `tags: tuple[str, ...]`는 코드가 기대하는 값을 표현합니다. `positive_int()`와 `valid_type()`은 실제 CLI·CSV 입력을 실행 중에 검사합니다.
 
-`@handle_errors`를 `main()`에 적용해 잘못된 옵션, 입력 중단, 파일 오류를 한 곳에서 이유·힌트·종료 코드로 바꿉니다. 거래 CRUD와 예산 계산은 서비스가 담당하므로 각 업무 함수에서 사용자 메시지 형식을 반복해서 구현할 필요가 없습니다. [데코레이터 코드](budget_app/cli.py#L28)
+`@handle_errors`를 `main()`에 적용해 잘못된 옵션, 입력 중단, 파일 오류를 한 곳에서 이유·힌트·종료 코드로 바꿉니다. 거래 CRUD와 예산 계산은 서비스가 담당하므로 각 업무 함수에서 사용자 메시지 형식을 반복해서 구현할 필요가 없습니다. [데코레이터 코드](budget_app/cli.py#L30)
 
 ### 쓰기 실패와 동시 접근 처리
 
@@ -258,7 +258,66 @@ date,type,category,amount,memo,tags
 
 ## 검증 결과
 
-Windows의 Python 3.12에서 초기 제출본의 CLI 테스트 13개에 리뷰 사례 3개를 추가해 **16개**를 검증했습니다. 테스트는 `TemporaryDirectory`로 실행마다 데이터를 분리하고, 실제 명령의 stdout·stderr·종료 코드와 저장 파일을 검사합니다. [테스트 전체 코드](tests/test_cli.py)
+### 사전평가 후속 검증
+
+2026-12-08 19:17 사전평가 결과는 **14/16**이었습니다. 아래는 당시 미통과한 두 항목의 변경 이력과 재평가 절차입니다.
+
+#### 항목 12 · 실행 로그, 예외 처리, 시간 측정
+
+| 적용 위치 | 담당하는 일 | 평가자가 관찰할 결과 |
+| --- | --- | --- |
+| `@handle_errors` → `main(argv)` | 인자 해석부터 명령 실행까지 예외를 사용자 메시지와 종료 코드로 변환 | 잘못된 옵션도 이유와 힌트를 출력 |
+| `@log_execution` → `execute(args)` | 명령 시작·완료를 기록하고 실패 시 예외 종류와 원인을 기록한 뒤 다시 전달 | 성공 시 `complete`, 실패 시 `failed` |
+| `@measure_time` → 같은 `execute(args)` | `perf_counter()`를 호출 전후에 읽고 `finally`에서 밀리초 차이를 기록 | 성공·실패 양쪽에 `elapsed_ms` 표시 |
+
+호출 순서는 예외 처리 → 인자 해석 → 실행 로그 → 시간 측정 → 저장소 세션과 명령입니다. 시간 측정 범위에는 잠금과 파일 작업이 포함됩니다. 인자 해석 단계에서 거부된 명령은 실행 단계에 들어가기 전에 종료됩니다. [데코레이터 구현](budget_app/diagnostics.py) · [CLI 진입점](budget_app/cli.py)
+
+```text
+python -m budget_app --debug list --limit 1
+python -m budget_app --debug list --limit 0
+python -m budget_app --debug budget set --month 2024-01 --amount 500000 2>> budget-debug.log
+```
+
+일반 실행은 결과를 stdout에, 오류와 힌트를 stderr에 표시합니다. 전역 옵션 `--debug`는 stderr에 시간과 로그 레벨을 추가합니다. 마지막 명령처럼 stderr를 파일에 누적하면 예산 저장이 성공한 시각과 월, 이전 값, 새 값을 확인할 수 있습니다. 같은 방식으로 교체 실패 시 운영체제 예외 원인을 기록할 수 있습니다.
+
+| 종료 코드 | 의미 |
+| --- | --- |
+| 0 | 정상 완료 또는 도움말 |
+| 1 | 잘못된 입력, 파일 접근·교체 오류 등 |
+| 130 | Ctrl+C로 중단 |
+
+#### 항목 15 · 거래 100,000건의 병목
+
+재현 명령은 `python tools/benchmark.py`입니다. 임시 폴더에서 366일에 걸친 지출 100,000건을 날짜가 섞인 CSV로 만들고 각 명령을 새 Python 프로세스에서 실행합니다. 아래 값은 Windows에서 한 차례 측정한 경과 시간이며 프로세스 시작 비용을 포함합니다. 검색은 일치하지 않는 메모, 요약은 1월로 고정해 출력 비용을 작게 유지합니다. [측정 코드](tools/benchmark.py)
+
+| 작업 | 실측 | 읽기·쓰기와 병목 |
+| --- | ---: | --- |
+| 빈 저장소로 import | 7.483초 | 1,024행씩 정렬한 98개 런을 16개씩 합쳐 7개로 만들고 최종 병합합니다. 임시 JSONL 직렬화·재해석과 반복 디스크 쓰기가 발생합니다. |
+| list --limit 20 | 0.892초 | 앞의 20건만 해석합니다. 짧은 작업에서는 CLI 시작 시간도 포함됩니다. |
+| 일치 결과 없는 search | 0.734초 | 10만 줄을 읽고 JSON 해석·모델 검증·키워드 비교를 수행합니다. |
+| 한 달 summary | 0.777초 | 전체를 순회해 선택한 월의 카테고리 합계만 메모리에 유지합니다. |
+
+이 입력의 CSV는 **3,000,027바이트**, 최종 JSONL은 **19,700,000바이트**였습니다. JSONL에는 필드명과 새 거래 ID, UTC 등록 시각, 빈 메모·태그도 들어갑니다. 빈 저장소에서는 런 생성·중간 병합·최종 저장 각각이 전체 데이터 한 벌을 쓰므로 JSONL 쓰기량은 약 **59.1 MB**입니다. 이는 알고리즘으로 계산한 논리적 쓰기량이며 운영체제 캐시와 파일시스템 메타데이터는 측정 범위 밖입니다. 메모리에는 정렬 중인 최대 1,024건, 병합 입력별 다음 행과 런 경로 목록이 필요합니다.
+
+| 개선 후보 | 적용 조건과 검증 방법 |
+| --- | --- |
+| 날짜 범위 조기 종료와 월별 바이트 오프셋 인덱스 | 거래일 내림차순을 이용해 시작일보다 오래된 행에서 종료하거나 월 시작 위치로 이동합니다. 파일 교체마다 인덱스 세대를 검증하고 오래된 인덱스는 전체 순회로 복구합니다. 동일 검색 결과와 해석한 행 수로 평가합니다. |
+| 월별 파일 분할 | 단건 변경 시 해당 월만 재작성할 수 있습니다. 월을 넘기는 날짜 수정에는 두 파일을 함께 복구할 수 있는 커밋 기록이 필요합니다. 날짜 이동 도중 장애를 주입해 유실·중복을 검사합니다. |
+| 병렬 정렬과 압축된 임시 런 | CPU가 병목인 환경에서는 독립 청크 정렬을 제한된 프로세스에 분배할 수 있습니다. 저장 공간이 부족하면 임시 런 단위 압축을 시험합니다. 같은 입력에서 경과 시간·최대 메모리·임시 공간을 함께 비교하며, 동시 작업 증가에 따른 디스크 경합도 확인합니다. |
+
+### 구현 위치와 입력 정책
+
+명령은 `build_parser()`에서 CLI 함수로 연결됩니다. 거래 변경·요약·CSV는 `LedgerService`, 최신순 읽기와 교체는 `TransactionRepository`가 담당합니다. 빈 폴더에서는 `DataFiles.session()`이 잠금을 잡고 누락된 JSONL을 생성한 뒤 명령을 실행합니다.
+
+| 인터페이스 | 반환값 및 실패 계약 |
+| --- | --- |
+| `LedgerService.search(criteria: TransactionFilter) -> Iterator[Transaction]` | 조건을 통과한 거래를 최신순으로 전달하며 레코드 해석 오류는 소비 시점에 발생합니다. |
+| `LedgerService.import_csv(source: Path) -> int` | 전체 반영 건수. 검증 실패는 `LedgerError`, 파일 접근 실패는 `OSError`로 전달합니다. |
+| `LedgerService.summary(month: str, top: int) -> MonthlySummary` | 월 수입·지출·순위와 설정된 예산을 반환합니다. |
+
+현재 가져오기 정책은 전체 성공 시 반영입니다. 부분 성공 모드를 확장한다면 `--skip-errors`로 명시한 경우에만 유효 행을 임시 파일에 모으고, 제외된 행 번호·사유와 반영 건수를 보고하도록 설계할 수 있습니다. 원본 파일 교체가 실패하면 성공 건수도 0으로 처리해야 합니다.
+
+Windows의 Python 3.12에서 초기 제출본의 CLI 테스트 13개에 리뷰 사례 3개와 진단 로그 테스트 1개를 추가해 **17개**를 검증했습니다. 테스트는 `TemporaryDirectory`로 실행마다 데이터를 분리하고, 실제 명령의 stdout·stderr·종료 코드와 저장 파일을 검사합니다. [테스트 전체 코드](tests/test_cli.py)
 
 ```text
 python -m unittest discover -s tests -v
@@ -283,6 +342,7 @@ python -m unittest discover -s tests -v
 | 2026-12-08 | [최초 구현 및 제출](https://github.com/hollith7-web/budget-ledger/commit/6a9c71eedd0b523e0fcd8cae7fae297015de4e44) | CLI·모델·서비스·저장소를 작성하고 필수 10개와 보너스 4개를 구현했습니다. 샘플 CSV, 통합 테스트, 동료평가 문답을 함께 올렸습니다. |
 | 2026-12-08 | [README 평가 절차 보강](https://github.com/hollith7-web/budget-ledger/commit/b48ea048d771954a51f9a87c2e96d9e8a216d250) | 요구사항 대응표에 확인 기준을 연결하고, 샘플 거래부터 실패 전후 해시 비교·백업 복구까지 실행 순서와 예상 결과를 기록했습니다. |
 | 2026-12-08 | 과제 원문 대조 리뷰 | 미등록 카테고리 검색과 백업 덮어쓰기를 수정했습니다. 두 오류의 회귀 테스트와 목록 스트리밍의 중단 지점을 확인하는 테스트를 추가했습니다. |
+| 2026-12-08 | AI 사전평가 후속 수정 | 실행 로그·예외·시간 측정의 책임을 분리하고 100,000건 실측 및 개선 후보를 기록했습니다. |
 
 구현 과정에서 먼저 거래 입력과 저장 계약을 정하고, 최신순 조회를 위해 쓰기 시점에 정렬을 유지하도록 했습니다. 그 위에 검색·월별 집계·예산을 추가한 뒤, CSV 일괄 등록과 수정·삭제의 실패 경로를 임시 파일 교체로 처리했습니다. 마지막으로 반복 거래·백업을 같은 저장 정책에 연결하고 실제 CLI 테스트를 작성했습니다. [전체 Git 커밋 이력](https://github.com/hollith7-web/budget-ledger/commits/main/)
 

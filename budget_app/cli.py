@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 from collections.abc import Callable
 from contextlib import closing
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import ParamSpec
 
 from .formatting import printable, print_transactions
+from .diagnostics import log_execution, logger, measure_time
 from .models import (
     DateWindow, LedgerError, TransactionDetails, TransactionFilter, positive_int, split_tags,
     valid_date, valid_month, valid_type,
@@ -236,6 +238,7 @@ def add_month(parser: argparse.ArgumentParser, *, required: bool = True) -> None
 def build_parser() -> Parser:
     parser = Parser(prog="python -m budget_app", description="나만의 용돈 기입장", allow_abbrev=False, add_help=False)
     parser.add_argument("--help", action="help", help="사용법 표시")
+    parser.add_argument("--debug", action="store_true", help="실행 로그와 소요 시간을 stderr에 표시")
     parser.add_argument("--data-dir", type=Path, default=Path("data"), help="저장 폴더, 명령 앞에서 지정 (기본: ./data)")
     commands = parser.add_subparsers(title="명령", required=True, metavar="<command>")
     command(commands, "add", "대화형으로 거래 등록", add)
@@ -290,10 +293,28 @@ def build_parser() -> Parser:
     return parser
 
 
-@handle_errors
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+@log_execution
+@measure_time
+def execute(args: argparse.Namespace) -> int:
     files = DataFiles(args.data_dir.resolve())
     with files.session():
         args.handler(LedgerService(files), args)
     return 0
+
+
+@handle_errors
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if not args.debug:
+        return execute(args)
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    previous_level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.DEBUG)
+    try:
+        return execute(args)
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(previous_level)
+        handler.close()

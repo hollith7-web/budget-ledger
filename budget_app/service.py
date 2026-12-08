@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import calendar
 import csv
+import logging
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -96,7 +97,7 @@ class LedgerService:
         name = require_category(name, categories)
         with closing(self.repository.iter_transactions()) as transactions:
             if any(transaction.category == name for transaction in transactions):
-                raise LedgerError(f"거래가 사용 중인 카테고리입니다 ({name!r}).", "search --category로 확인한 뒤 해당 거래를 수정하거나 삭제하세요.")
+                raise LedgerError(f"거래가 사용 중인 카테고리입니다 ({name!r}).", "search --category로 거래를 찾고 update --id ID --category 대체이름으로 등록된 카테고리에 옮기세요.")
         if any(rule.details.category == name for rule in self.rules()):
             raise LedgerError(f"반복 규칙이 사용 중인 카테고리입니다 ({name!r}).", "recurring list로 확인하고 관련 규칙을 삭제하세요.")
         self.save_categories(categories - {name})
@@ -132,6 +133,7 @@ class LedgerService:
         self.repository.rewrite(remove_id=current.id)
 
     def search(self, criteria: TransactionFilter) -> Iterator[Transaction]:
+        """최신순 일치 거래를 전달한다. 저장 레코드가 손상되면 LedgerError가 발생한다."""
         with closing(self.repository.iter_transactions()) as transactions:
             for transaction in transactions:
                 if criteria.matches(transaction):
@@ -154,8 +156,10 @@ class LedgerService:
 
     def set_budget(self, month: str, amount: int) -> None:
         budgets = dict(read_rows(self.files.budgets, decode_budget))
+        previous = budgets.get(month)
         budgets[month] = amount
         replace_rows(self.files.budgets, ({"month": key, "amount": value} for key, value in sorted(budgets.items())))
+        logging.getLogger("budget_app").debug("budget month=%s previous=%s new=%d", month, previous, amount)
 
     def budget(self, month: str) -> int | None:
         with closing(read_rows(self.files.budgets, decode_budget)) as budgets:
@@ -165,6 +169,7 @@ class LedgerService:
         return None
 
     def import_csv(self, source: Path) -> int:
+        """반영 건수를 반환한다. 행 검증 실패 시 LedgerError와 함께 배치 전체를 취소한다."""
         self.files.check_csv_path(source)
         with closing(csv_transactions(source, self.categories())) as transactions:
             return self.repository.merge_batch(transactions)
@@ -178,6 +183,7 @@ class LedgerService:
         with atomic_path(target) as staged:
             with staged.open("w", encoding="utf-8", newline="") as stream:
                 writer = csv.writer(stream)
+                # UTF-8 출력의 첫 행에는 고정된 교환 스키마 순서로 헤더를 쓴다.
                 writer.writerow(CSV_COLUMNS)
                 with closing(self.search(TransactionFilter(window=window))) as rows:
                     for row in rows:

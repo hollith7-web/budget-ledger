@@ -82,6 +82,7 @@ class LedgerCliTests(unittest.TestCase):
         self.assertIn("transactions.jsonl 2행", error.stderr)
 
     def test_all_help_commands_before_initialization(self) -> None:
+        self.assertIn("--debug", self.run_cli("--help").stdout)
         command_paths = ("", "add", "list", "search", "summary", "update", "delete", "import", "export", "backup",
                          "budget", "budget set", "budget get", "category", "category add", "category list",
                          "category remove", "recurring", "recurring add", "recurring list", "recurring apply", "recurring remove")
@@ -89,6 +90,16 @@ class LedgerCliTests(unittest.TestCase):
             with self.subTest(command=name):
                 self.assertIn("usage:", self.run_cli(*name.split(), "--help").stdout)
         self.assertFalse(self.data.exists())
+
+    def test_debug_logging_and_time_on_success_and_error(self) -> None:
+        self.assertEqual(self.run_cli("list").stderr, "")
+        first = self.run_cli("--debug", "budget", "set", "--month", "2024-01", "--amount", "1")
+        self.assertIn("complete command=set_budget code=0", first.stderr)
+        second = self.run_cli("--debug", "budget", "set", "--month", "2024-01", "--amount", "2")
+        self.assertIn("previous=1 new=2", second.stderr)
+        failed = self.run_cli("--debug", "list", "--limit", "0", code=1)
+        self.assertIn("failed command=list_transactions error=LedgerError", failed.stderr)
+        self.assertRegex(failed.stderr, r"elapsed_ms=\d+\.\d+")
 
     def test_default_path_and_empty_category_policy(self) -> None:
         self.assertIn("category add", self.run_cli("category", "list", use_default=True).stdout)
