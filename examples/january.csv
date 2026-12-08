@@ -1,0 +1,6 @@
+date,type,category,amount,memo,tags
+2024-01-15,expense,food,15000,"점심, 음료 포함","meal,weekdays"
+2024-01-14,income,salary,3000000,1월 급여,payday
+2024-01-12,expense,transport,20000,교통카드 충전,commute
+2024-01-30,expense,food,30000,저녁 식사,meal
+2024-01-01,expense,rent,150000,1월 월세,housing
