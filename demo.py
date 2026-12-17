@@ -339,24 +339,49 @@ class Demo:
         return "실행한 명령은 성공·실패 모두 시간 기록 · 옵션 오류에도 같은 안내와 종료 코드 적용"
 
     def q3_3(self):
-        self.action("Python · 타입 선언 조회와 입력 검증",
+        from budget_app.models import TransactionFilter
+        from budget_app.service import csv_transactions
+
+        self.action("금액의 타입이 왜 중요할까요?",
                     'get_type_hints(TransactionDetails)["amount"]\n'
-                    'get_type_hints(LedgerService.search)["return"]\n'
-                    'positive_int(value, "금액")', fields=(("정상 금액", "15000"), ("거부할 값", "0, -1, 1.5")))
+                    'positive_int(row["amount"], "금액")',
+                    goal="같은 식비 두 건을 CSV 원문과 실제 가져오기 결과로 비교합니다.")
+        source = self.folder / "january.csv"
+        with source.open(encoding="utf-8", newline="") as stream:
+            left, right = [row["amount"] for row in csv.DictReader(stream) if row["category"] == "food"]
         hint = get_type_hints(TransactionDetails)["amount"]
-        value = positive_int("15000", "금액")
-        print("TransactionDetails.amount 선언", hint)
-        print('positive_int("15000", "금액") 결과', value, type(value))
-        print("LedgerService.search 반환형", get_type_hints(LedgerService.search)["return"])
-        check(hint is type(value) is int, "금액 타입")
+        amounts = [t.amount for t in csv_transactions(source, LedgerService(self.files).categories())
+                   if t.category == "food"]
+        print(f"  CSV 원문을 그대로 더하면   {left!r} + {right!r} = {left + right!r}  (문자열 연결)")
+        print(f"  모델의 금액 선언           amount: {hint.__name__}")
+        print(f"  가져온 금액을 더하면       {amounts[0]:,} + {amounts[1]:,} = {sum(amounts):,}원")
+        check(hint is int and all(type(n) is hint for n in amounts) and sum(amounts) == 45000,
+              "금액 선언과 변환 결과 확인")
+        print("[검증] 두 값 모두 int입니다. 변환은 positive_int()가 수행합니다.")
+
+        self.action("검색 결과를 어떻게 사용하나요?",
+                    'get_type_hints(LedgerService.search)["return"]\n'
+                    'sum(t.amount for t in service.search(criteria))',
+                    goal="실제 저장된 거래를 하나씩 더해 월별 요약의 식비와 대조합니다.")
+        service = LedgerService(self.files)
+        criteria = TransactionFilter(category="food", type="expense")
+        total = sum(t.amount for t in service.search(criteria))
+        food = dict(service.summary("2024-01", 3).top_expenses)["food"]
+        print("  검색 반환형   ", get_type_hints(LedgerService.search)["return"])
+        print(f"  검색 합계      {total:,}원\n  월 요약 식비    {food:,}원")
+        check(total == food == sum(amounts), "식비 합계 불일치")
+        print("[검증] CSV 변환값, 검색 합계, 월 요약의 식비가 일치합니다.")
+
+        self.action("정수이면 모두 유효한 금액인가요?", 'positive_int(value, "금액")',
+                    goal="0과 음수는 정수여도 이 가계부에서는 허용하지 않습니다.")
         for raw in ("0", "-1", "1.5"):
             try:
                 positive_int(raw, "금액")
             except LedgerError as exc:
-                print("입력 거부", exc)
+                print("  입력 거부", exc)
             else:
                 raise RuntimeError("잘못된 금액 허용")
-        return "타입 힌트로 기대 자료형을 확인 · 양수 범위는 실행 중 별도 검증"
+        return "타입 힌트는 필요한 자료형을 알려주고, positive_int()는 변환과 양수 검사를 수행합니다."
 
     def q4_1(self):
         self.run(

@@ -1484,32 +1484,23 @@ $LASTEXITCODE
 
 ### 3-3. 타입 힌트의 이점을 실제 코드에서 어떻게 확인했는가?
 
-**핵심 답변**　“타입 힌트 덕분에 금액을 언제 정수로 바꾸고 검색 결과를 어떻게 사용해야 하는지 코드에서 바로 알 수 있었습니다. `get_type_hints()`로 확인한 금액의 선언은 `int`였고, CSV 문자열을 `positive_int()`로 변환한 실제 결과도 `int`였습니다. 검색의 반환형 `Iterator[Transaction]`은 거래를 하나씩 꺼내 쓰는 방식임을 알려줍니다.”
+**핵심 답변**　“`amount: int`를 보고 CSV에서 읽은 금액을 계산 전에 정수로 바꿔야 한다는 걸 알았습니다. 실제 식비 두 건으로 확인해 보니 문자열끼리 더하면 `'1500030000'`이 됐고, 정수로 바꿔 더하면 **45,000원**이 나왔습니다. 식비를 검색해 더한 값과 월별 요약에 나온 식비도 모두 45,000원이었습니다.”
 
 **자동 시연**　`python demo.py 3-3 --step` · [이 문항의 시연 코드](../demo.py#L341)
 
-**타입 힌트란?**　변수나 함수의 매개변수, 반환값에 기대하는 자료형을 코드에 표시하는 문법입니다. `def positive_int(value: str, field: str) -> int`에서 두 인자는 문자열이고 정상적으로 반환하는 값은 정수입니다. 입력이 잘못되면 이 함수는 `LedgerError`를 발생시킵니다. [실제 선언과 구현](../budget_app/models.py#L38-L46)
+**① 어떤 실수를 예방할 수 있나요?**
 
-| 장점 | 이 프로젝트에서 얻는 효과 |
-| --- | --- |
-| 읽기 쉬운 인터페이스 | `tags: tuple[str, ...]`를 보면 태그 여러 개를 문자열 튜플로 받는다는 사실을 호출 전에 알 수 있습니다. |
-| 실수 조기 발견 | 정적 타입 검사기를 사용하면 금액에 문자열을 그대로 넘기거나 반복자에 인덱스로 접근하는 코드를 실행 전에 지적받을 수 있습니다. |
-| 변경 영향 파악 | 검색 결과를 순회하는 코드에서 각 원소가 `Transaction`임을 알 수 있어 필드 이름을 바꿀 때 영향을 받을 곳을 추적하기 쉽습니다. |
+타입 힌트는 변수나 함수가 어떤 자료형을 기대하는지 적어 두는 표시입니다. [거래 모델](../budget_app/models.py#L84-L90)은 금액으로 `int`를 요구합니다. [CSV 가져오기](../budget_app/service.py#L67-L72)에서는 문자열을 그대로 넘기지 않도록 `positive_int()`를 호출합니다.
 
-| 단점과 한계 | 대응 방법 |
-| --- | --- |
-| 선언과 실제 구현이 어긋날 수 있음 | 반환형을 바꾸면 호출부와 힌트도 갱신해야 합니다. 이 문항은 선언과 실행 결과를 직접 비교합니다. |
-| 복잡한 선언은 읽는 비용이 커짐 | 데코레이터의 `Callable[P, int]`처럼 긴 형식은 용도를 설명하고, 반복되는 형태는 `Command`처럼 이름을 붙여 사용합니다. |
-| Python은 기본 실행에서 힌트만으로 잘못된 값을 거부하지 않음 | `int`에는 0과 음수도 들어갑니다. 외부 입력은 `positive_int()`로 변환하고 범위를 검사합니다. |
-
-**검증 범위**　아래 데모는 선언을 조회하고 실제 반환값을 확인하는 실험입니다. 정적 분석 도구가 잡을 수 있는 실수의 예와 실행 중 확인한 검증 결과를 구분합니다. [데이터 모델](../budget_app/models.py#L84-L90) · [데코레이터 타입 선언](../budget_app/diagnostics.py#L8-L14)
-
-**모델의 자료형 계약**　금액은 정수이고 태그는 문자열 튜플입니다. 이 선언을 보면 CSV 셀에서 받은 문자열을 어디서 변환해야 하는지 알 수 있습니다.
+| [샘플 식비 두 건](../examples/january.csv#L2-L5) | 더하는 식 | 결과 |
+| --- | --- | --- |
+| CSV에서 읽은 문자열 | `'15000' + '30000'` | `'1500030000'` · 글자가 이어짐 |
+| 앱이 변환한 정수 | `15000 + 30000` | **45,000원** · 금액이 합산됨 |
 
 <details>
-<summary>구현 코드 보기 · TransactionDetails</summary>
+<summary>코드 보기 · 금액 선언 → CSV 변환 → 실제 자료형과 합계 검증</summary>
 
-[budget_app/models.py · TransactionDetails · 84–90행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/models.py#L84-L90)
+[budget_app/models.py · 84–90행](../budget_app/models.py#L84-L90)
 
 ```python
 @dataclass(frozen=True)
@@ -1521,14 +1512,7 @@ class TransactionDetails:
     tags: tuple[str, ...] = ()
 ```
 
-</details>
-
-**문자열을 모델로 변환**　CSV의 금액을 positive_int에 넘기고 태그를 분리한 다음 거래를 생성합니다.
-
-<details>
-<summary>구현 코드 보기 · csv_transactions</summary>
-
-[budget_app/service.py · csv_transactions · 67–72행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L67-L72)
+[budget_app/service.py · 67–72행](../budget_app/service.py#L67-L72)
 
 ```python
 details = TransactionDetails(
@@ -1539,14 +1523,83 @@ details = TransactionDetails(
 yield Transaction.create(valid_date(row["date"]), details)
 ```
 
+[demo.py · 349–360행](../demo.py#L349-L360)
+
+```python
+source = self.folder / "january.csv"
+with source.open(encoding="utf-8", newline="") as stream:
+    left, right = [row["amount"] for row in csv.DictReader(stream) if row["category"] == "food"]
+hint = get_type_hints(TransactionDetails)["amount"]
+amounts = [t.amount for t in csv_transactions(source, LedgerService(self.files).categories())
+           if t.category == "food"]
+print(f"  CSV 원문을 그대로 더하면   {left!r} + {right!r} = {left + right!r}  (문자열 연결)")
+print(f"  모델의 금액 선언           amount: {hint.__name__}")
+print(f"  가져온 금액을 더하면       {amounts[0]:,} + {amounts[1]:,} = {sum(amounts):,}원")
+check(hint is int and all(type(n) is hint for n in amounts) and sum(amounts) == 45000,
+      "금액 선언과 변환 결과 확인")
+print("[검증] 두 값 모두 int입니다. 변환은 positive_int()가 수행합니다.")
+```
+
 </details>
 
-**실행 중 값의 범위 검사**　정수로 변환할 수 있어도 값이 0이면 반환하지 않습니다. 양수 조건은 이 검증 함수가 보장합니다.
+**② 검색 결과는 어떻게 사용해야 하나요?**
+
+[`search()`의 반환형](../budget_app/service.py#L135-L140)은 `Iterator[Transaction]`입니다. 거래를 한 건씩 꺼낼 수 있으므로 [월별 요약](../budget_app/service.py#L142-L153)은 `for`문으로 순회하며 `transaction.amount`를 더합니다. 데모에서도 식비만 검색해 더한 값과 월 요약의 식비가 **각각 45,000원**인지 비교했습니다.
 
 <details>
-<summary>구현 코드 보기 · positive_int</summary>
+<summary>코드 보기 · search가 내보낸 거래를 summary가 합산하는 과정</summary>
 
-[budget_app/models.py · positive_int · 38–46행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/models.py#L38-L46)
+[budget_app/service.py · 135–140행](../budget_app/service.py#L135-L140)
+
+```python
+def search(self, criteria: TransactionFilter) -> Iterator[Transaction]:
+    """최신순 일치 거래를 전달한다. 저장 레코드가 손상되면 LedgerError가 발생한다."""
+    with closing(self.repository.iter_transactions()) as transactions:
+        for transaction in transactions:
+            if criteria.matches(transaction):
+                yield transaction
+```
+
+[budget_app/service.py · 142–153행](../budget_app/service.py#L142-L153)
+
+```python
+def summary(self, month: str, top: int) -> MonthlySummary:
+    month = valid_month(month)
+    criteria = TransactionFilter(window=DateWindow(month=month))
+    income = expense = count = 0
+    expenses: dict[str, int] = {}
+    for transaction in self.search(criteria):
+        count += 1
+        if transaction.type == "income":
+            income += transaction.amount
+        else:
+            expense += transaction.amount
+            expenses[transaction.category] = expenses.get(transaction.category, 0) + transaction.amount
+```
+
+[demo.py · 366–373행](../demo.py#L366-L373)
+
+```python
+service = LedgerService(self.files)
+criteria = TransactionFilter(category="food", type="expense")
+total = sum(t.amount for t in service.search(criteria))
+food = dict(service.summary("2024-01", 3).top_expenses)["food"]
+print("  검색 반환형   ", get_type_hints(LedgerService.search)["return"])
+print(f"  검색 합계      {total:,}원\n  월 요약 식비    {food:,}원")
+check(total == food == sum(amounts), "식비 합계 불일치")
+print("[검증] CSV 변환값, 검색 합계, 월 요약의 식비가 일치합니다.")
+```
+
+</details>
+
+**③ 타입 힌트가 잘못된 금액까지 막아 주나요?**
+
+아니요. `0`과 `-1`도 정수입니다. [`positive_int()`](../budget_app/models.py#L38-L46)가 입력을 검사하고 양수만 반환합니다. 데모에서 `0`, `-1`, `1.5`를 모두 거부했고, [CLI 테스트](../tests/test_cli.py#L121-L131)에서는 잘못된 입력 후 거래 파일이 바뀌지 않은 것도 확인했습니다.
+
+<details>
+<summary>코드 보기 · 양수 검사와 실패 시 원본 보존 테스트</summary>
+
+[budget_app/models.py · 38–46행](../budget_app/models.py#L38-L46)
 
 ```python
 def positive_int(value: str, field: str) -> int:
@@ -1560,56 +1613,129 @@ def positive_int(value: str, field: str) -> int:
     raise LedgerError(f"{field} 값이 올바르지 않습니다 ({value!r}).", "0보다 큰 정수를 입력하세요. 예: 15000")
 ```
 
-</details>
-
-**반환형을 이용하는 방법**　Iterator[Transaction]은 한 번에 거래 하나씩 받는다는 계약입니다. 호출자는 반복문에서 각 거래의 amount를 정수로 사용할 수 있습니다.
-
-<details>
-<summary>구현 코드 보기 · LedgerService.search</summary>
-
-[budget_app/service.py · LedgerService.search · 135–140행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L135-L140)
+[demo.py · 377–383행](../demo.py#L377-L383)
 
 ```python
-def search(self, criteria: TransactionFilter) -> Iterator[Transaction]:
-    """최신순 일치 거래를 전달한다. 저장 레코드가 손상되면 LedgerError가 발생한다."""
-    with closing(self.repository.iter_transactions()) as transactions:
-        for transaction in transactions:
-            if criteria.matches(transaction):
-                yield transaction
+for raw in ("0", "-1", "1.5"):
+    try:
+        positive_int(raw, "금액")
+    except LedgerError as exc:
+        print("  입력 거부", exc)
+    else:
+        raise RuntimeError("잘못된 금액 허용")
+```
+
+[tests/test_cli.py · 121–131행](../tests/test_cli.py#L121-L131)
+
+```python
+def test_validation_and_interrupted_input_preserve_existing_data(self) -> None:
+    self.register("food")
+    self.add("2024-01-15")
+    before = self.files.transactions.read_bytes()
+    bad_inputs = ("2023-02-29\n", "2024-1-15\n", "2024-01-15\nother\n",
+                  "2024-01-15\nexpense\nunknown\n", "2024-01-15\nexpense\nfood\n-1\n",
+                  "2024-01-15\nexpense\nfood\n0\n", "2024-01-15\nexpense\nfood\n1.5\n", "2024-01-15\n")
+    for value in bad_inputs:
+        with self.subTest(value=value):
+            self.run_cli("add", input_text=value, code=1)
+            self.assertEqual(self.files.transactions.read_bytes(), before)
 ```
 
 </details>
 
 <details>
-<summary>데모 실행 명령 보기</summary>
+<summary>추가 질문 · 정적 타입 검사로 어떤 실수를 찾을 수 있고, 단점은 무엇인가요?</summary>
+
+정적 타입 검사기는 실행 전에 선언과 사용법을 비교합니다. 예를 들어 아래 두 줄은 검사기가 지적할 수 있는 **잘못된 사용 예시**입니다.
+
+```python
+TransactionDetails("expense", "15000", "food")  # 금액 자리에 str 전달
+service.search(criteria)[0]  # Iterator는 인덱스 접근을 보장하지 않음
+```
+
+실제 시연에서는 [`get_type_hints()`](../demo.py#L349-L360)로 선언을 읽고 실제 값과 대조했습니다. 정적 타입 검사기는 별도로 실행하지 않았습니다.
+
+타입 힌트의 단점은 구현을 바꿀 때 선언도 함께 관리해야 하고, 복잡한 타입은 읽기 힘들다는 점입니다. [진단 모듈](../budget_app/diagnostics.py#L9-L14)은 반복되는 함수 타입에 `Command`라는 이름을 붙여 선언을 짧게 유지합니다.
+
+```python
+Command = Callable[[argparse.Namespace], int]
+```
+
+</details>
+
+<details>
+<summary>실행 명령 보기 · 세 단계 시연과 원본 보존 테스트</summary>
 
 ```powershell
-python -c "from typing import get_type_hints; from budget_app.models import positive_int, TransactionDetails; print(get_type_hints(TransactionDetails)['amount']); print(type(positive_int('15000', 'amount')))"
+python demo.py 3-3 --step
 python -m unittest discover -s tests -k validation_and_interrupted -v
 ```
 
 </details>
 
-**실행 결과**　선언된 필드 형식과 실제 변환 결과가 모두 `<class 'int'>`였습니다. 별도 검증 테스트에서 0·음수·소수 입력은 거부되고 기존 거래 파일이 보존됐습니다.
-
 ## 항목 4. 저장 형식과 규모 확장
 
 ### 4-1. JSONL과 CSV의 장단점은 무엇이고 왜 JSONL을 선택했는가?
 
-**핵심 답변 · 두 형식의 장단점**
+**핵심 답변 · 형식별 장단점**
 
-| 비교 기준 | JSONL · 한 줄에 JSON 객체 한 개 | CSV · 헤더와 표 형태의 행 |
+| 형식 | 장점 | 단점 |
 | --- | --- | --- |
-| 금액을 합산할 때 | 정수로 기록한 15000을 읽으면 곧바로 정수입니다. | 이 앱의 CSV 리더는 `"15000"`을 문자열로 읽어 정수 변환이 필요합니다. |
-| 여러 태그와 반복 규칙 | 배열과 중첩 객체를 그대로 표현할 수 있습니다. | 단순한 열은 읽기 쉽지만 목록은 구분자 규칙이 필요하고 중첩 객체는 여러 열로 펼쳐야 합니다. |
-| 저장 공간 | 행마다 필드명과 따옴표가 반복됩니다. | 같은 열이 반복되면 헤더를 한 번만 써서 대체로 더 작습니다. |
-| 필드 추가 | 이름으로 값을 찾아 새 필드를 추가하기 쉽습니다. 누락 필드의 기본값과 검증 규칙은 필요합니다. | 열 구성이 눈에 보여 검토하기 쉽습니다. 열을 바꾸면 헤더와 읽기·쓰기 규칙을 함께 관리해야 합니다. |
-| 손상 위치 확인 | 한 줄씩 독립적으로 파싱해 문제 행 번호를 보고하기 쉽습니다. | 인용된 셀 안에 줄바꿈이 들어갈 수 있어 물리적 한 줄과 거래 한 건이 다를 수 있습니다. |
-| 사람이 직접 확인할 때 | 한 건의 필드명과 값을 함께 볼 수 있지만 많은 거래를 열별로 비교하기는 불편합니다. | 스프레드시트에서 정렬·필터링하기 쉽습니다. 쉼표나 따옴표가 든 메모는 CSV 인용 규칙을 지켜야 합니다. |
+| **JSONL** | 금액은 정수, 태그는 배열로 저장합니다. 반복 규칙처럼 구조가 복잡한 데이터도 담기 쉽습니다. | 거래마다 필드명이 반복돼 용량이 커질 수 있습니다. 표로 비교하려면 변환이 필요합니다. |
+| **CSV** | 열 이름을 한 번만 쓰고, 엑셀에서 여러 거래를 바로 비교할 수 있습니다. | 이 앱에서는 금액을 정수로 바꾸고, 태그가 여러 개면 한 셀에서 다시 분리해야 합니다. |
 
-**왜 JSONL을 선택했나요?**　“가계부를 다시 열어도 금액을 합산하고, 태그 하나로 거래를 찾고, 반복 규칙으로 새 거래를 만들 수 있어야 합니다. JSONL은 이때 필요한 정수·배열·중첩 객체를 한 거래나 규칙 안에 그대로 기록할 수 있습니다. 내부 파일은 앱이 자주 다시 읽으므로 필드명이 반복되는 비용을 감수하고 복원 규칙이 단순한 JSONL을 선택했습니다. 사용자가 여러 거래를 표로 비교하거나 다른 프로그램으로 옮길 때는 CSV를 제공합니다.”
+**왜 JSONL을 선택했나요?**
 
-**자동 시연**　`python demo.py 4-1 --step` · [이 문항의 시연 코드](../demo.py#L361)
+> 가계부를 다시 열면 바로 금액을 더하고 태그별로 거래를 찾아야 합니다. JSONL은 금액과 태그의 구조를 유지하므로 읽을 때 필요한 변환이 줄어듭니다. 그래서 **앱의 원본은 JSONL**에 저장하고, **엑셀과 주고받는 거래는 CSV**로 제공합니다.
+
+**점심 거래 한 건을 읽으면 차이가 보입니다.**
+
+| 항목 | JSONL을 읽은 값 | CSV를 읽은 값 |
+| --- | --- | --- |
+| 금액 | `15000` · 정수 | `'15000'` · 문자열 |
+| 태그 | `["meal", "weekdays"]` · 두 항목 | `'meal,weekdays'` · 한 셀 |
+
+**실행 결과**　CSV의 금액을 정수로 바꾸고 태그를 나누자 JSONL과 금액·태그·메모가 모두 일치했습니다. [같은 거래를 비교한 코드](../demo.py#L386-L406)
+
+**자동 시연**　`python demo.py 4-1 --step` · [이 문항의 시연 코드](../demo.py#L386)
+
+<details>
+<summary>코드 보기 · JSONL 저장과 CSV 내보내기, 태그 복원</summary>
+
+[budget_app/storage.py · 54–57행](../budget_app/storage.py#L54-L57)
+
+```python
+def write_rows(path: Path, rows: Iterable[dict[str, object]]) -> None:
+    with path.open("w", encoding="utf-8", newline="\n") as stream:
+        for row in rows:
+            stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+```
+
+[budget_app/service.py · 184–191행](../budget_app/service.py#L184-L191)
+
+```python
+with staged.open("w", encoding="utf-8", newline="") as stream:
+    writer = csv.writer(stream)
+    # UTF-8 출력의 첫 행에는 고정된 교환 스키마 순서로 헤더를 쓴다.
+    writer.writerow(CSV_COLUMNS)
+    with closing(self.search(TransactionFilter(window=window))) as rows:
+        for row in rows:
+            writer.writerow((row.date, row.type, row.category, row.amount, row.memo, ",".join(row.tags)))
+            count += 1
+```
+
+[budget_app/models.py · 65–67행](../budget_app/models.py#L65-L67)
+
+```python
+def split_tags(value: str) -> tuple[str, ...]:
+    tags = (tag.strip() for tag in value.split(","))
+    return tuple(dict.fromkeys(tag for tag in tags if tag))
+```
+
+</details>
+
+<details>
+<summary>파일별 사용처 · 거래, 카테고리, 예산, 반복 규칙, 백업</summary>
 
 **이 프로젝트에서 어디가 CSV이고 어디가 JSONL인가요?**　앱을 다시 켰을 때 읽는 원본은 [JSONL 파일 4개](../budget_app/storage.py#L81-L99)입니다. CSV는 사용자가 거래를 가져오거나 내보낼 때만 가계부와 연결됩니다.
 
@@ -1628,71 +1754,18 @@ python -m unittest discover -s tests -k validation_and_interrupted -v
 
 참고로 [performance-results.csv](performance-results.csv)는 10만 건 실험의 시간·메모리 측정표입니다. 가계부 거래로 가져오는 파일이 아닙니다.
 
-**같은 점심 거래를 읽으면 무엇이 달라지나요?**
+</details>
 
-| 항목 | `json.loads` 직후 | `csv.DictReader` 직후 | 앱이 하는 일 |
-| --- | --- | --- | --- |
-| 금액 | `15000` · 정수 | `'15000'` · 문자열 | CSV는 [양의 정수로 변환](../budget_app/models.py#L38-L46)합니다. 두 형식 모두 금액의 유효성을 검사합니다. |
-| 태그 | `["meal", "weekdays"]` · 목록 | `'meal,weekdays'` · 한 문자열 | JSONL은 [각 원소를 검사해 튜플로 변환](../budget_app/models.py#L93-L106)합니다. CSV는 [쉼표로 나누는 규칙](../budget_app/models.py#L65-L67)이 추가로 필요합니다. |
-| 메모 | `점심, 음료 포함` | `점심, 음료 포함` | CSV에서도 [표준 리더](../budget_app/service.py#L54-L72)가 따옴표 안의 쉼표를 보존합니다. 태그와 달리 메모를 다시 나누지 않습니다. |
+<details>
+<summary>추가 질문 · 반복 규칙, 스트리밍, 파일 크기가 선택에 미친 영향</summary>
 
 **반복 규칙이 선택에 어떤 영향을 줬나요?**　매월 31일 월세 규칙은 날짜를 정하는 `day`와 거래 내용인 `details`로 나뉩니다. JSONL에서는 `details` 안에 금액·유형·카테고리·태그를 함께 저장하고 [기존 거래 내용 검증을 재사용](../budget_app/models.py#L140-L152)합니다. CSV로도 별도 열을 정의하면 저장할 수 있지만 이 앱의 [거래 교환용 CSV](../budget_app/service.py#L177-L190)는 반복 규칙과 거래 ID, 생성 시각을 담지 않습니다. 따라서 전체 복구에는 JSONL 4개가 들어 있는 ZIP을 사용합니다.
 
 **스트리밍도 JSONL을 선택한 결정적 이유인가요?**　두 형식 모두 한 건씩 읽을 수 있습니다. 최신순 조회가 빠른 이유는 저장할 때 순서를 맞추고 필요한 수만 읽기 때문입니다. 손상된 행에서도 바로 다음 행을 처리할 수 있는지와 실제로 건너뛸지는 별개입니다. 이 앱은 오류를 보고하고 중단합니다. [JSONL 읽기](../budget_app/storage.py#L37-L51) · [CSV 읽기](../budget_app/service.py#L54-L75)
 
-**JSONL 한 줄 저장**　객체마다 JSON으로 직렬화하고 줄바꿈을 붙입니다. 한 줄 안에서 숫자와 태그 배열의 구조가 보존됩니다.
-
-<details>
-<summary>구현 코드 보기 · write_rows</summary>
-
-[budget_app/storage.py · write_rows · 54–57행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L54-L57)
-
-```python
-def write_rows(path: Path, rows: Iterable[dict[str, object]]) -> None:
-    with path.open("w", encoding="utf-8", newline="\n") as stream:
-        for row in rows:
-            stream.write(json.dumps(row, ensure_ascii=False) + "\n")
-```
-
-</details>
-
-**CSV 한 행 저장**　CSV에서는 헤더를 한 번만 기록하고 태그 목록을 문자열로 합칩니다. 표 도구로 열을 확인하기 편하지만 읽을 때 자료형을 복원해야 합니다.
-
-<details>
-<summary>구현 코드 보기 · LedgerService.export_csv</summary>
-
-[budget_app/service.py · LedgerService.export_csv · 184–190행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L184-L190)
-
-```python
-with staged.open("w", encoding="utf-8", newline="") as stream:
-    writer = csv.writer(stream)
-    # UTF-8 출력의 첫 행에는 고정된 교환 스키마 순서로 헤더를 쓴다.
-    writer.writerow(CSV_COLUMNS)
-    with closing(self.search(TransactionFilter(window=window))) as rows:
-        for row in rows:
-            writer.writerow((row.date, row.type, row.category, row.amount, row.memo, ",".join(row.tags)))
-```
-
-</details>
-
-**태그 복원**　셀 내부의 쉼표로 태그를 분리하고 공백과 중복을 정리합니다. 내부 모델의 튜플로 되돌리는 단계입니다.
-
-<details>
-<summary>구현 코드 보기 · split_tags</summary>
-
-[budget_app/models.py · split_tags · 65–67행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/models.py#L65-L67)
-
-```python
-def split_tags(value: str) -> tuple[str, ...]:
-    tags = (tag.strip() for tag in value.split(","))
-    return tuple(dict.fromkeys(tag for tag in tags if tag))
-```
-
-</details>
-
 **수치 해석**　10만 건 샘플에서 CSV는 3,000,027바이트, JSONL은 19,700,000바이트였습니다. CSV가 담은 네 필수 열과 내부 JSONL의 필드 집합이 달라 이 차이에는 ID·시각 등 추가 데이터 비용도 포함됩니다. [CSV 스키마와 저장 구조](../README.md#저장-파일과-csv)
 
-**개념**　저장 형식은 데이터 구조를 디스크에 표현하는 규칙입니다. JSONL은 한 줄에 한 객체를, CSV는 행과 열을 사용합니다. 자료형 보존, 공간, 다른 도구와의 교환이 선택 기준입니다.
+</details>
 
 <details>
 <summary>데모 실행 명령 보기</summary>
@@ -1706,13 +1779,11 @@ Get-Content -Encoding UTF8 (Join-Path $demo 'transactions.jsonl') | Select-Strin
 
 </details>
 
-**실행 결과**　같은 점심 거래에서 CSV는 `"meal,weekdays"` 한 셀, JSONL은 `["meal", "weekdays"]` 배열이었습니다. JSONL에는 거래 ID와 등록 시각도 있었습니다.
-
 ### 4-2. 거래 10만 건에서 병목은 어디이고 어떻게 개선할 것인가?
 
 **핵심 답변**　“가져오기는 정렬한 임시 파일을 다시 읽고 쓰는 중간 병합이 병목이었습니다. CSV를 한 건씩 읽되 정렬용 묶음의 상한을 1,024건에서 8,192건으로 늘려 가져오기 시간을 28.5% 줄였습니다. 검색과 요약은 최신순 파일을 끝까지 읽는 비용이 컸습니다. 시작일보다 오래된 거래에서 멈추자 12월 검색은 91.8%, 요약은 90.6% 빨리 끝났습니다. 가장 오래된 1월과 기간 제한 없는 검색에는 효과가 없었습니다. 실험은 별도 코드로 진행했고 기본 앱은 유지했습니다.”
 
-**자동 시연**　`python demo.py 4-2 --step` · [이 문항의 시연 코드](../demo.py#L384)
+**자동 시연**　`python demo.py 4-2 --step` · [이 문항의 시연 코드](../demo.py#L409)
 
 **1,024건씩 정렬하라는 과제 조건이 있었나요?**　없었습니다. 과제는 `list`와 `search`에서 파일 전체를 메모리에 올리지 않고 제너레이터로 최신순 결과를 제공하도록 요구했습니다. [`SORT_CHUNK = 1024`](../budget_app/storage.py#L20-L21)는 **CSV 가져오기 도중 한 묶음에 담아 정렬할 거래 수의 상한**입니다. 초기 구현에서 선택한 값이며 최적값으로 입증된 수치는 아닙니다.
 
@@ -1951,7 +2022,7 @@ python tools/benchmark.py
 
 **핵심 답변**　“한 행이라도 잘못되면 그 배치 전체를 취소하고 첫 오류의 위치·원인·해결 힌트를 표시합니다. 예를 들어 정상인 2행 뒤에 금액이 0인 3행이 오면 종료 코드 1, 반영 0건입니다. 사용자는 앞서 성공한 행을 가려낼 필요 없이 오류를 고쳐 파일 전체를 다시 가져올 수 있습니다.”
 
-**자동 시연**　`python demo.py 4-3 --step` · [이 문항의 시연 코드](../demo.py#L406)
+**자동 시연**　`python demo.py 4-3 --step` · [이 문항의 시연 코드](../demo.py#L431)
 
 **잘못된 행 보고**　금액 0을 만난 행은 검증을 통과하지 못합니다. LedgerError에 CSV 줄 번호와 힌트를 담아 돌려줍니다. 여러 줄을 인용한 셀에서는 읽기를 마친 물리적 줄 번호가 표시됩니다.
 
@@ -2060,7 +2131,7 @@ $before -eq (Get-FileHash $file).Hash
 
 **핵심 답변**　“`backup`으로 같은 시점의 JSONL 4개를 UTC 시각이 붙은 ZIP에 저장합니다. 복구할 때는 빈 폴더에 풀고 그 폴더를 `--data-dir`로 지정합니다. 시연에서는 파일 4개와 1월 예산 500,000원을 확인했습니다.”
 
-**자동 시연**　`python demo.py 5-1 --step` · [이 문항의 시연 코드](../demo.py#L420)
+**자동 시연**　`python demo.py 5-1 --step` · [이 문항의 시연 코드](../demo.py#L445)
 
 **백업 중 잠금**　백업도 공통 세션 안에서 실행하므로 파일 네 개를 읽는 동안 같은 폴더의 다른 CLI 쓰기를 막습니다.
 
@@ -2123,7 +2194,7 @@ python -m budget_app --data-dir $copy budget get --month 2024-01
 
 **핵심 답변**　“규칙 ID와 대상 월에서 거래 ID를 계산해 같은 달에 두 번 적용해도 기존 거래를 건너뜁니다. 해당 월에 지정한 날짜가 없으면 말일로 조정합니다. 31일 규칙을 2024년 2월에 두 번 적용했을 때 29일 거래 한 건만 남았습니다.”
 
-**자동 시연**　`python demo.py 5-2 --step` · [이 문항의 시연 코드](../demo.py#L440)
+**자동 시연**　`python demo.py 5-2 --step` · [이 문항의 시연 코드](../demo.py#L465)
 
 **월별 고유 ID 계산**　달력에서 말일을 얻고 규칙 ID와 대상 월을 조합합니다. 같은 입력에는 같은 UUID가 만들어집니다.
 
@@ -2182,7 +2253,7 @@ python -m unittest discover -s tests -k recurring_last_day -v
 
 **핵심 답변**　“한글처럼 넓은 문자의 표시 폭을 두 칸으로 계산해 부족한 만큼 공백을 채웁니다. 금액은 오른쪽에 맞춰 30,000원과 3,000,000원처럼 자릿수가 달라도 끝자리가 같은 열에 오도록 했습니다.”
 
-**자동 시연**　`python demo.py 5-3 --step` · [이 문항의 시연 코드](../demo.py#L458)
+**자동 시연**　`python demo.py 5-3 --step` · [이 문항의 시연 코드](../demo.py#L483)
 
 **표시 폭 계산**　한글처럼 폭이 넓은 문자는 두 칸으로 세고 결합 부호 중 Mn과 Me는 폭을 더하지 않습니다.
 
@@ -2250,7 +2321,7 @@ python @ledger list --limit 3
 
 **핵심 답변**　“같은 폴더의 임시 파일에 쓰기를 마친 뒤 os.replace로 원본을 교체합니다. 교체가 실패했을 때 원본이 보존되는지는 권한 오류를 강제로 발생시켜 검증했습니다.”
 
-**자동 시연**　`python demo.py 5-4 --step` · [이 문항의 시연 코드](../demo.py#L468)
+**자동 시연**　`python demo.py 5-4 --step` · [이 문항의 시연 코드](../demo.py#L493)
 
 **실제 교체 지점**　임시 경로에 결과를 완성한 뒤 os.replace가 원본 경로를 교체합니다. 교체가 실패해도 finally가 실행됩니다.
 
