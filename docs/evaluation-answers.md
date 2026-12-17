@@ -1781,75 +1781,59 @@ Get-Content -Encoding UTF8 (Join-Path $demo 'transactions.jsonl') | Select-Strin
 
 ### 4-2. 거래 10만 건에서 병목은 어디이고 어떻게 개선할 것인가?
 
-**핵심 답변**　“가져오기는 정렬한 임시 파일을 다시 읽고 쓰는 중간 병합이 병목이었습니다. CSV를 한 건씩 읽되 정렬용 묶음의 상한을 1,024건에서 8,192건으로 늘려 가져오기 시간을 28.5% 줄였습니다. 검색과 요약은 최신순 파일을 끝까지 읽는 비용이 컸습니다. 시작일보다 오래된 거래에서 멈추자 12월 검색은 91.8%, 요약은 90.6% 빨리 끝났습니다. 가장 오래된 1월과 기간 제한 없는 검색에는 효과가 없었습니다. 실험은 별도 코드로 진행했고 기본 앱은 유지했습니다.”
+**핵심 답변**　“10만 건에서 가장 오래 걸린 작업은 CSV 가져오기였습니다. 정렬한 임시 파일을 다시 읽고 쓰는 횟수를 줄여 시간을 **28.5%** 단축했습니다. 검색과 월별 요약에서는 날짜순으로 저장된 거래를 끝까지 읽는 게 문제였습니다. 요청한 기간을 지나면 멈추게 바꿔 **12월 요약 시간을 90.6%** 줄였습니다.”
 
-**자동 시연**　`python demo.py 4-2 --step` · [이 문항의 시연 코드](../demo.py#L409)
+**기본 앱과 별도 실험 코드를 비교한 결과** · [각 4회 측정한 시간의 중앙값](performance-results.csv)
 
-**1,024건씩 정렬하라는 과제 조건이 있었나요?**　없었습니다. 과제는 `list`와 `search`에서 파일 전체를 메모리에 올리지 않고 제너레이터로 최신순 결과를 제공하도록 요구했습니다. [`SORT_CHUNK = 1024`](../budget_app/storage.py#L20-L21)는 **CSV 가져오기 도중 한 묶음에 담아 정렬할 거래 수의 상한**입니다. 초기 구현에서 선택한 값이며 최적값으로 입증된 수치는 아닙니다.
+| 작업 | 병목과 개선 방법 | 기본 → 실험 | 시간 단축 |
+| --- | --- | ---: | ---: |
+| CSV 가져오기 | 임시 파일을 다시 합치는 단계 한 번 생략 | 6.537초 → 4.673초 | **28.5%** |
+| 12월 메모 검색 | 11월 거래를 만나면 검색 종료 | 0.843초 → 0.069초 | **91.8%** |
+| 12월 요약 | 11월 거래를 만나면 합산 종료 | 0.885초 → 0.084초 | **90.6%** |
 
-**제너레이터를 쓰는데 왜 리스트를 만드나요?**　제너레이터는 다음 거래를 언제 읽을지 제어합니다. 아직 읽지 않은 거래의 날짜까지 알 수는 없습니다. CSV에 1일, 15일, 30일 순으로 들어 있다면 첫 거래를 읽자마자 최종 파일 맨 앞에 쓰는 순간 최신순이 깨집니다. 그래서 입력은 한 건씩 받고, 정렬할 때만 제한된 수를 모읍니다.
+**왜 12월 요약이 빨라졌나요?**
 
-| 단계 | 실제 처리 | 메모리에 모으는 범위 |
-| --- | --- | --- |
-| [CSV 읽기](../budget_app/service.py#L54-L75) | `csv_transactions()`가 각 행을 검증하고 `yield`로 거래를 전달합니다. | 한 번 요청할 때 한 건 |
-| [부분 정렬](../budget_app/storage.py#L160-L172) | `islice`로 최대 1,024건을 받아 리스트로 정렬한 뒤 임시 파일에 씁니다. | 정렬 묶음 하나당 최대 1,024건. 입력이 작으면 한 묶음에 모두 들어갑니다. |
-| [병합](../budget_app/storage.py#L173-L190) | 정렬된 파일별로 다음 후보를 비교해 가장 최신 거래부터 꺼냅니다. | 한 번에 최대 16개 임시 파일을 합칩니다. 파일 경로와 읽기 버퍼도 필요합니다. |
-| [목록](../budget_app/cli.py#L94-L98)과 [검색](../budget_app/service.py#L135-L141) | 이미 최신순인 JSONL에서 한 건씩 꺼냅니다. | 목록은 한도에서 멈추고 검색은 일치하는 거래만 전달합니다. 1,024건을 모으지 않습니다. |
+실험 파일에는 2024년 거래가 **12월 31일부터 1월 1일까지 최신순**으로 들어 있습니다. 두 코드 모두 첫 줄부터 읽고 12월 거래 8,471건만 합산합니다. 차이는 **언제 읽기를 끝내느냐**입니다.
 
-<details>
-<summary>실제 코드 비교 · 가져올 때의 list(islice(...))와 조회할 때의 islice(...)</summary>
+| 방식 | 파일 첫 줄부터 읽은 순서 | 검사한 거래 |
+| --- | --- | ---: |
+| [기본 앱](../budget_app/service.py#L135-L153) | 12월 합산 → 11월부터 1월까지도 계속 날짜 확인 | 100,000건 |
+| [실험 코드](../tools/compare_performance.py#L26-L40) | 12월 합산 → 11월 30일 거래 한 건을 보고 **즉시 종료** | 8,472건 |
 
-[CSV 입력 제너레이터](../budget_app/service.py#L72)
-
-```python
-yield Transaction.create(valid_date(row["date"]), details)
-```
-
-[가져오기에서만 정렬할 묶음을 만듭니다](../budget_app/storage.py#L166-L172).
-
-```python
-            while chunk := list(islice(transactions, SORT_CHUNK)):
-                run = Path(directory) / f"{sequence}.jsonl"
-                chunk.sort(key=lambda transaction: transaction.order_key, reverse=True)
-                write_transactions(run, chunk)
-                runs.append(run)
-                sequence += 1
-                count += len(chunk)
-```
-
-[조회에서는 반복자를 출력 함수에 바로 넘깁니다](../budget_app/cli.py#L96-L97).
-
-```python
-    with closing(service.repository.iter_transactions()) as rows:
-        print_transactions(islice(rows, min(limit, sys.maxsize)), service.categories())
-```
-
-</details>
-
-**예시 · 2,500건을 가져오면**　1,024건, 1,024건, 452건을 각각 정렬해 임시 파일 세 개를 만듭니다. 각 파일의 첫 날짜가 15일, 30일, 20일이면 30일을 먼저 쓰고 그 파일의 다음 거래를 읽어 다시 비교합니다. 이렇게 합치면 마지막 묶음에 최신 거래가 있어도 올바른 위치에 들어갑니다. 이 방식을 **외부 병합 정렬**이라고 합니다. 이후 `list --limit 1`은 완성된 파일의 첫 거래만 읽습니다. 3-1에서는 둘째 행이 손상된 파일로 이를 확인할 수 있습니다.
-
-**어떻게 바꿨나요?**　[실험 코드](../tools/compare_performance.py)의 실험용 자식 프로세스에서 정렬 크기를 바꿉니다. [기존 병합 코드](../budget_app/storage.py)는 파일을 최대 16개씩 합칩니다. 10만 건을 8,192건씩 나누면 13개라 바로 최종 병합할 수 있습니다. 조회는 [기존 서비스](../budget_app/service.py)를 상속해 검색만 바꿨습니다. 월 요약도 내부에서 같은 검색을 호출하므로 함께 개선됩니다.
+두 결과 모두 12월 지출은 **338,712,654원**이었습니다. 실험 코드는 남은 **91,528건**을 읽어 거래 객체로 변환하는 작업을 생략했습니다. 월별 인덱스는 사용하지 않았습니다.
 
 <details>
-<summary>실험 실행법과 실제 변경 코드 펼치기</summary>
+<summary>코드 비교 · 기본 검색과 날짜 경계에서 멈추는 실험 검색</summary>
 
-저장소 루트에서 실행합니다. 앱 데이터와 분리된 임시 폴더를 자동으로 정리합니다.
+기본 앱은 일치하는 거래를 하나씩 전달합니다. 월 요약도 이 검색을 호출합니다.
 
-```powershell
-python -m tools.compare_performance
-python -m unittest tools.test_compare_performance
-```
-
-[정렬 묶음 변경](../tools/compare_performance.py#L23-L25) · [실험 프로세스 적용](../tools/compare_performance.py#L86-L96)
+[budget_app/service.py · 135–153행](../budget_app/service.py#L135-L153)
 
 ```python
-CHUNK = 8192
-# worker 내부
-if variant == "trial":
-    storage.SORT_CHUNK = CHUNK  # Only in this child process.
+def search(self, criteria: TransactionFilter) -> Iterator[Transaction]:
+    """최신순 일치 거래를 전달한다. 저장 레코드가 손상되면 LedgerError가 발생한다."""
+    with closing(self.repository.iter_transactions()) as transactions:
+        for transaction in transactions:
+            if criteria.matches(transaction):
+                yield transaction
+
+def summary(self, month: str, top: int) -> MonthlySummary:
+    month = valid_month(month)
+    criteria = TransactionFilter(window=DateWindow(month=month))
+    income = expense = count = 0
+    expenses: dict[str, int] = {}
+    for transaction in self.search(criteria):
+        count += 1
+        if transaction.type == "income":
+            income += transaction.amount
+        else:
+            expense += transaction.amount
+            expenses[transaction.category] = expenses.get(transaction.category, 0) + transaction.amount
 ```
 
-[날짜 하한에서 중단하는 검색](../tools/compare_performance.py#L26-L40)
+실험 코드의 핵심은 `if row.date < lower: break`입니다. 시작일과 같은 날짜는 포함합니다. 시작일과 월이 모두 없으면 기본 검색으로 돌아갑니다.
+
+[tools/compare_performance.py · 26–40행](../tools/compare_performance.py#L26-L40)
 
 ```python
 class EarlyStopLedger(LedgerService):
@@ -1871,6 +1855,131 @@ class EarlyStopLedger(LedgerService):
 
 </details>
 
+**검색하면 첫 번째 일치에서 멈추면 되지 않나요?**
+
+[ID 한 건 조회](../budget_app/storage.py#L147-L152)는 찾자마자 끝납니다. [조건 검색](../budget_app/models.py#L176-L187)은 일치하는 거래를 **전부** 찾아야 합니다. 실험 코드도 더 이상 일치할 수 없다는 근거가 있을 때만 멈춥니다.
+
+| 찾는 조건 | 실험 코드가 멈추는 지점 | 이유 |
+| --- | --- | --- |
+| 식비만 | 파일 끝 | 날짜순이라 식비가 어느 달에든 다시 나올 수 있습니다. |
+| 12월 식비 | 첫 11월 거래 | 이후에 식비가 있어도 12월 거래일 수 없습니다. |
+| 6월 식비 | 첫 5월 거래 | 12~7월도 읽어서 지나가고 6월 식비만 집계합니다. |
+| 1월 요약 | 파일 끝 | 1월이 실험 파일의 마지막 달이라 줄일 구간이 없습니다. |
+
+**다음에 개선한다면** 자주 찾는 조건에 맞는 인덱스를 검토하겠습니다. 월별 인덱스는 해당 월의 첫 거래 위치를 기록해 앞부분을 건너뜁니다. 카테고리 인덱스는 식비처럼 같은 분류의 거래 위치를 모아 둡니다. 둘 다 현재 구현에는 없으며 파일을 교체할 때 위치 정보도 갱신해야 합니다.
+
+**자동 시연**　`python demo.py 4-2 --step` · [이 문항의 시연 코드](../demo.py#L409)
+
+<details>
+<summary>CSV 가져오기 · 1,024건은 무엇이고 왜 제너레이터와 함께 쓰나요?</summary>
+
+**1,024건씩 정렬하라는 과제 조건이 있었나요?**　없었습니다. 과제는 `list`와 `search`에서 파일 전체를 메모리에 올리지 않고 제너레이터로 최신순 결과를 제공하도록 요구했습니다. [`SORT_CHUNK = 1024`](../budget_app/storage.py#L20-L21)는 **CSV 가져오기 도중 한 묶음에 담아 정렬할 거래 수의 상한**입니다. 초기 구현에서 선택한 값이며 최적값으로 입증된 수치는 아닙니다.
+
+**제너레이터를 쓰는데 왜 리스트를 만드나요?**　제너레이터는 다음 거래를 언제 읽을지 제어합니다. 아직 읽지 않은 거래의 날짜까지 알 수는 없습니다. CSV에 1일, 15일, 30일 순으로 들어 있다면 첫 거래를 읽자마자 최종 파일 맨 앞에 쓰는 순간 최신순이 깨집니다. 그래서 입력은 한 건씩 받고, 정렬할 때만 제한된 수를 모읍니다.
+
+| 단계 | 실제 처리 | 메모리에 모으는 범위 |
+| --- | --- | --- |
+| [CSV 읽기](../budget_app/service.py#L54-L75) | `csv_transactions()`가 각 행을 검증하고 `yield`로 거래를 전달합니다. | 한 번 요청할 때 한 건 |
+| [부분 정렬](../budget_app/storage.py#L160-L172) | `islice`로 최대 1,024건을 받아 리스트로 정렬한 뒤 임시 파일에 씁니다. | 정렬 묶음 하나당 최대 1,024건. 입력이 작으면 한 묶음에 모두 들어갑니다. |
+| [병합](../budget_app/storage.py#L173-L190) | 정렬된 파일별로 다음 후보를 비교해 가장 최신 거래부터 꺼냅니다. | 한 번에 최대 16개 임시 파일을 합칩니다. 파일 경로와 읽기 버퍼도 필요합니다. |
+| [목록](../budget_app/cli.py#L94-L98)과 [검색](../budget_app/service.py#L135-L141) | 이미 최신순인 JSONL에서 한 건씩 꺼냅니다. | 목록은 한도에서 멈추고 검색은 일치하는 거래만 전달합니다. 1,024건을 모으지 않습니다. |
+
+**예시 · 2,500건을 가져오면**　1,024건, 1,024건, 452건을 각각 정렬해 임시 파일 세 개를 만듭니다. 각 파일의 첫 날짜가 15일, 30일, 20일이면 30일을 먼저 쓰고 그 파일의 다음 거래를 읽어 다시 비교합니다. 이렇게 합치면 마지막 묶음에 최신 거래가 있어도 올바른 위치에 들어갑니다. 이 방식을 **외부 병합 정렬**이라고 합니다. 이후 `list --limit 1`은 완성된 파일의 첫 거래만 읽습니다. 3-1에서는 둘째 행이 손상된 파일로 이를 확인할 수 있습니다.
+
+기본 앱은 파일을 한 번에 최대 16개씩 합칩니다. 10만 건을 1,024건씩 나누면 임시 파일이 98개라서 7개로 합친 뒤 최종 병합합니다. 실험에서는 8,192건씩 정렬해 임시 파일이 13개만 생기므로 바로 최종 병합합니다. 중간에 10만 건을 한 차례 더 읽고 쓰는 일이 줄어듭니다.
+
+</details>
+
+<details>
+<summary>코드 비교 · CSV 입력, 묶음 정렬과 병합, 조회 한도</summary>
+
+CSV에서 거래를 한 건씩 전달합니다.
+
+[budget_app/service.py · 67–72행](../budget_app/service.py#L67-L72)
+
+```python
+details = TransactionDetails(
+    valid_type(row["type"]), positive_int(row["amount"], "금액"),
+    require_category(row["category"], categories), row.get("memo") or "",
+    split_tags(row.get("tags") or ""),
+)
+yield Transaction.create(valid_date(row["date"]), details)
+```
+
+가져올 때만 정렬할 묶음을 만듭니다.
+
+[budget_app/storage.py · 160–190행](../budget_app/storage.py#L160-L190)
+
+```python
+def merge_batch(self, transactions: Iterator[Transaction]) -> int:
+    """잘못된 행이 하나라도 있으면 저장 파일을 교체하지 않는다."""
+    with TemporaryDirectory(prefix=".import-", dir=self.path.parent) as directory:
+        sequence = 0
+        count = 0
+        runs: list[Path] = []
+        while chunk := list(islice(transactions, SORT_CHUNK)):
+            run = Path(directory) / f"{sequence}.jsonl"
+            chunk.sort(key=lambda transaction: transaction.order_key, reverse=True)
+            write_transactions(run, chunk)
+            runs.append(run)
+            sequence += 1
+            count += len(chunk)
+        while len(runs) > MERGE_FAN_IN:
+            merged_runs = []
+            for offset in range(0, len(runs), MERGE_FAN_IN):
+                group = runs[offset:offset + MERGE_FAN_IN]
+                combined = Path(directory) / f"{sequence}.jsonl"
+                with ExitStack() as stack:
+                    streams = [stack.enter_context(closing(read_rows(run, Transaction.from_row))) for run in group]
+                    write_transactions(combined, newest_first(*streams))
+                for run in group:
+                    run.unlink()
+                merged_runs.append(combined)
+                sequence += 1
+            runs = merged_runs
+        if runs:
+            with ExitStack() as stack:
+                streams = [stack.enter_context(closing(read_rows(run, Transaction.from_row))) for run in runs]
+                self.rewrite(newest_first(*streams))
+        return count
+```
+
+실험 프로세스에서만 묶음 크기를 바꿉니다.
+
+[tools/compare_performance.py · 23–23행](../tools/compare_performance.py#L23-L23)
+
+```python
+CHUNK = 8192
+```
+
+[tools/compare_performance.py · 86–90행](../tools/compare_performance.py#L86-L90)
+
+```python
+def worker(directory: str, variant: str, task: str) -> None:
+    files = storage.DataFiles(Path(directory))
+    service = LedgerService(files) if variant == "base" else EarlyStopLedger(files)
+    if variant == "trial":
+        storage.SORT_CHUNK = CHUNK  # Only in this child process.
+```
+
+목록 조회에서는 정렬하지 않고 반복자를 출력 함수에 넘깁니다.
+
+[budget_app/cli.py · 94–97행](../budget_app/cli.py#L94-L97)
+
+```python
+def list_transactions(service: LedgerService, args: argparse.Namespace) -> None:
+    limit = positive_int(args.limit, "조회 건수")
+    with closing(service.repository.iter_transactions()) as rows:
+        print_transactions(islice(rows, min(limit, sys.maxsize)), service.categories())
+```
+
+</details>
+
+**왜 기본 앱에는 적용하지 않았나요?**　가져오기의 최대 메모리가 26.12 MiB에서 32.87 MiB로 늘었습니다. 날짜로 일찍 멈추면 건너뛴 구간의 손상도 발견하지 못합니다. [손상된 행을 넣어 확인한 테스트](../tools/test_compare_performance.py)를 참고하세요.
+
+<details>
+<summary>전체 측정표와 재현 방법 · 효과가 없었던 조건 포함</summary>
+
 **실험 결과**　Windows 11, Python 3.12.10에서 기본과 실험 순서를 매회 뒤집어 각각 4회 측정했습니다. [회차별 원자료](performance-results.csv)의 중앙값이며 시간 변화율은 반올림 전 값으로 계산했습니다.
 
 | 작업 | 기본 → 실험 | 결과 확인 |
@@ -1881,148 +1990,26 @@ class EarlyStopLedger(LedgerService):
 | 1월 요약 | 0.7704초 → 0.8027초 | 8,469건, 지출 338,699,271원 |
 | 기간 없는 불일치 검색 | 0.8225초 → 0.8832초 | 양쪽 모두 0건 |
 
-**왜 기본 앱에 바로 적용하지 않았나요?**　가져오기 프로세스의 최대 메모리는 26.12 → 32.87 MiB로 늘었습니다. 조회 4개를 함께 실행한 프로세스는 23.65 → 23.67 MiB였습니다. 12월 요약은 8,471건과 경계 한 건만 읽지만 1월 요약은 10만 건을 전부 읽습니다. 더 중요한 한계는 조기 종료 뒤의 손상된 행이나 순서 오류가 보이지 않는다는 점입니다. 실제 적용 전에는 파일 전체의 정렬과 무결성을 따로 확인할 방법이 필요합니다.
+1월 요약은 4.2%, 기간 없는 불일치 검색은 7.4% 더 오래 걸렸습니다. 두 경우 모두 10만 건을 검사했으며, 네 번의 실험으로 지속적인 성능 저하를 단정하기는 어렵습니다. 조회 프로세스 전체의 최대 메모리는 23.65 → 23.67 MiB였습니다.
+
+시간은 [서비스 호출 구간](../tools/compare_performance.py#L86-L114)을 측정했습니다. 거래 수는 같은 입력을 다시 생성해 `iter_transactions()`가 전달한 건수를 별도로 세었습니다. 이 수치는 파일을 읽은 바이트 수나 디스크 접근 횟수와 다릅니다.
+
+```powershell
+python -m tools.compare_performance
+python -m unittest tools.test_compare_performance
+```
 
 **어디까지 검증했나요?**　[추가 테스트 3개](../tools/test_compare_performance.py)에서 윤일·시작일·종료일 포함과 태그 조건, 예산을 포함한 요약, 생략된 구간의 손상 감지 차이, 8,193번째 거래 오류 시 원본 보존을 확인했습니다. 시간은 서비스 호출 구간, 메모리는 프로세스 전체의 최대 작업 집합입니다. 임시 디스크 사용량과 CPU별 기여도는 따로 측정하지 않았습니다.
 
-#### 기존 CLI 측정과 비교할 때 주의할 점
-
-기존 실험은 네 열짜리 CSV를 사용합니다. 이번 비교 실험은 메모를 추가하고 금액과 거래 유형을 달리했으며 파이썬 시작과 화면 출력 시간을 제외했습니다. 두 실험의 기록은 각각 같은 조건 안에서 해석합니다.
-
-**측정값을 어떻게 해석했나요?**　README 최초 측정에서 가져오기 7.483초, 불일치 검색 0.734초, 월별 요약 0.777초가 걸렸습니다. 10만 건을 1,024건씩 나누면 임시 파일 98개가 생기고, 16개씩 묶어 7개로 줄인 뒤 최종 병합합니다. 묶음을 키우면 임시 파일 수가 줄어드는 대신 한 번에 보관할 거래 수가 늘어납니다. 개선 여부는 같은 입력으로 결과와 순서를 확인한 뒤 경과 시간·최대 메모리·임시 공간을 비교해 판단합니다. [측정 코드](../tools/benchmark.py#L24-L38)
-
-**측정 범위**　각 명령을 별도 프로세스로 실행하고 소요 시간을 기록합니다. 파이썬 시작과 출력 수집 시간이 포함되므로 측정값만으로 CPU와 디스크의 기여율을 확정할 수는 없습니다.
-
-<details>
-<summary>구현 코드 보기 · main.run</summary>
-
-[tools/benchmark.py · main.run · 24–31행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/tools/benchmark.py#L24-L31)
-
-```python
-def run(*args: str, data: str = "") -> str:
-    start = perf_counter()
-    result = subprocess.run(
-        [sys.executable, "-X", "utf8", "-m", "budget_app", "--data-dir", str(store), *args],
-        cwd=root, input=data, encoding="utf-8", capture_output=True, check=True,
-    )
-    print(f"{args[0]} {perf_counter() - start:.3f} s")
-    return result.stdout
-```
+[기존 CLI 벤치마크](../tools/benchmark.py)는 입력 열과 측정 범위가 달라 개선율 계산에서 제외했습니다. [기본 CLI 측정값](../README.md#항목-15--거래-100000건의-병목)과 구분해서 봐 주세요.
 
 </details>
-
-**묶음 크기와 병합 폭**　한 번에 정렬할 거래는 1,024개이고 한 그룹에서 병합할 임시 파일은 최대 16개입니다.
-
-<details>
-<summary>구현 코드 보기 · budget_app/storage.py</summary>
-
-[budget_app/storage.py · 20–21행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L20-L21)
-
-```python
-SORT_CHUNK = 1024
-MERGE_FAN_IN = 16
-```
-
-</details>
-
-**첫 번째 쓰기**　10만 건을 1,024건씩 꺼내 정렬하면 마지막 묶음을 포함해 임시 파일 98개가 생깁니다.
-
-<details>
-<summary>구현 코드 보기 · TransactionRepository.merge_batch</summary>
-
-[budget_app/storage.py · TransactionRepository.merge_batch · 166–172행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L166-L172)
-
-```python
-while chunk := list(islice(transactions, SORT_CHUNK)):
-    run = Path(directory) / f"{sequence}.jsonl"
-    chunk.sort(key=lambda transaction: transaction.order_key, reverse=True)
-    write_transactions(run, chunk)
-    runs.append(run)
-    sequence += 1
-    count += len(chunk)
-```
-
-</details>
-
-**다시 읽고 쓰는 비용**　98개를 최대 16개씩 묶으면 7개 그룹이 됩니다. 각 그룹에서 JSON을 다시 해석하고 병합 결과를 쓰므로 CPU 작업과 디스크 입출력이 반복됩니다.
-
-<details>
-<summary>구현 코드 보기 · TransactionRepository.merge_batch</summary>
-
-[budget_app/storage.py · TransactionRepository.merge_batch · 173–182행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L173-L182)
-
-```python
-while len(runs) > MERGE_FAN_IN:
-    merged_runs = []
-    for offset in range(0, len(runs), MERGE_FAN_IN):
-        group = runs[offset:offset + MERGE_FAN_IN]
-        combined = Path(directory) / f"{sequence}.jsonl"
-        with ExitStack() as stack:
-            streams = [stack.enter_context(closing(read_rows(run, Transaction.from_row))) for run in group]
-            write_transactions(combined, newest_first(*streams))
-        for run in group:
-            run.unlink()
-```
-
-</details>
-
-**최종 반영**　남은 7개 흐름을 병합해 기존 거래 파일에 반영합니다. 새 파일을 완성하기까지 임시 공간도 필요합니다.
-
-<details>
-<summary>구현 코드 보기 · TransactionRepository.merge_batch</summary>
-
-[budget_app/storage.py · TransactionRepository.merge_batch · 186–190행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L186-L190)
-
-```python
-if runs:
-    with ExitStack() as stack:
-        streams = [stack.enter_context(closing(read_rows(run, Transaction.from_row))) for run in runs]
-        self.rewrite(newest_first(*streams))
-return count
-```
-
-</details>
-
-**조회 개선 후보의 근거**　현재 검색은 조건을 확인하면서 끝까지 순회합니다. 날짜 순서를 이용한 조기 종료와 월별 인덱스를 검토할 지점입니다.
-
-<details>
-<summary>구현 코드 보기 · LedgerService.search</summary>
-
-[budget_app/service.py · LedgerService.search · 135–140행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L135-L140)
-
-```python
-def search(self, criteria: TransactionFilter) -> Iterator[Transaction]:
-    """최신순 일치 거래를 전달한다. 저장 레코드가 손상되면 LedgerError가 발생한다."""
-    with closing(self.repository.iter_transactions()) as transactions:
-        for transaction in transactions:
-            if criteria.matches(transaction):
-                yield transaction
-```
-
-</details>
-
-**개선안을 선택하는 기준**　월 검색이 빈번하면 내림차순 날짜 경계에서 조기 종료하고 월 첫 행의 바이트 위치를 인덱싱합니다. 파일 교체 뒤 낡은 위치를 쓰지 않도록 인덱스 세대를 함께 확인해야 합니다. 단건 수정이 잦다면 월별 분할로 재작성량을 줄일 수 있지만 월을 넘기는 날짜 변경에는 두 파일을 함께 복구하는 절차가 필요합니다. CPU와 디스크 중 어느 쪽이 병목인지 추가 측정한 뒤 병렬 정렬이나 임시 런 압축을 시험합니다.
-
-**재현과 판정**　[`python tools/benchmark.py`](../tools/benchmark.py)를 실행하면 임시 데이터 생성, 실제 CLI 호출과 파일 크기 측정을 반복할 수 있습니다. 개선 전후에는 같은 입력에서 결과 순서·건수, 경과 시간, 임시 공간을 비교합니다. 위 시간은 프로세스 시작 비용을 포함한 한 환경의 관찰값입니다. [벤치마크](../tools/benchmark.py)
-
-**개념**　병목은 처리량이나 응답 시간을 가장 크게 제한하는 단계입니다. 데이터 건수에 따른 연산량과 실제 실행 시간을 함께 보고, 전체 순회·직렬화·디스크 쓰기 비용을 구분합니다.
-
-<details>
-<summary>데모 실행 명령 보기</summary>
-
-```powershell
-python tools/benchmark.py
-```
-
-</details>
-
-**기존 CLI 실행 결과**　기존 버전 재실행에서 가져오기 7.522초, 목록 20건 0.202초, 불일치 검색 1.241초, 월 요약 1.100초였습니다. CSV 3,000,027바이트와 JSONL 19,700,000바이트를 확인했습니다. 최초 측정과 재실행은 서로 다른 시점의 결과입니다.
 
 ### 4-3. 일부 CSV 행이 깨졌을 때 부분 성공·롤백·리포트를 어떻게 처리하는가?
 
 **핵심 답변**　“한 행이라도 잘못되면 그 배치 전체를 취소하고 첫 오류의 위치·원인·해결 힌트를 표시합니다. 예를 들어 정상인 2행 뒤에 금액이 0인 3행이 오면 종료 코드 1, 반영 0건입니다. 사용자는 앞서 성공한 행을 가려낼 필요 없이 오류를 고쳐 파일 전체를 다시 가져올 수 있습니다.”
 
-**자동 시연**　`python demo.py 4-3 --step` · [이 문항의 시연 코드](../demo.py#L431)
+**자동 시연**　`python demo.py 4-3 --step` · [이 문항의 시연 코드](../demo.py#L432)
 
 **잘못된 행 보고**　금액 0을 만난 행은 검증을 통과하지 못합니다. LedgerError에 CSV 줄 번호와 힌트를 담아 돌려줍니다. 여러 줄을 인용한 셀에서는 읽기를 마친 물리적 줄 번호가 표시됩니다.
 
@@ -2131,7 +2118,7 @@ $before -eq (Get-FileHash $file).Hash
 
 **핵심 답변**　“`backup`으로 같은 시점의 JSONL 4개를 UTC 시각이 붙은 ZIP에 저장합니다. 복구할 때는 빈 폴더에 풀고 그 폴더를 `--data-dir`로 지정합니다. 시연에서는 파일 4개와 1월 예산 500,000원을 확인했습니다.”
 
-**자동 시연**　`python demo.py 5-1 --step` · [이 문항의 시연 코드](../demo.py#L445)
+**자동 시연**　`python demo.py 5-1 --step` · [이 문항의 시연 코드](../demo.py#L446)
 
 **백업 중 잠금**　백업도 공통 세션 안에서 실행하므로 파일 네 개를 읽는 동안 같은 폴더의 다른 CLI 쓰기를 막습니다.
 
@@ -2194,7 +2181,7 @@ python -m budget_app --data-dir $copy budget get --month 2024-01
 
 **핵심 답변**　“규칙 ID와 대상 월에서 거래 ID를 계산해 같은 달에 두 번 적용해도 기존 거래를 건너뜁니다. 해당 월에 지정한 날짜가 없으면 말일로 조정합니다. 31일 규칙을 2024년 2월에 두 번 적용했을 때 29일 거래 한 건만 남았습니다.”
 
-**자동 시연**　`python demo.py 5-2 --step` · [이 문항의 시연 코드](../demo.py#L465)
+**자동 시연**　`python demo.py 5-2 --step` · [이 문항의 시연 코드](../demo.py#L466)
 
 **월별 고유 ID 계산**　달력에서 말일을 얻고 규칙 ID와 대상 월을 조합합니다. 같은 입력에는 같은 UUID가 만들어집니다.
 
@@ -2253,7 +2240,7 @@ python -m unittest discover -s tests -k recurring_last_day -v
 
 **핵심 답변**　“한글처럼 넓은 문자의 표시 폭을 두 칸으로 계산해 부족한 만큼 공백을 채웁니다. 금액은 오른쪽에 맞춰 30,000원과 3,000,000원처럼 자릿수가 달라도 끝자리가 같은 열에 오도록 했습니다.”
 
-**자동 시연**　`python demo.py 5-3 --step` · [이 문항의 시연 코드](../demo.py#L483)
+**자동 시연**　`python demo.py 5-3 --step` · [이 문항의 시연 코드](../demo.py#L484)
 
 **표시 폭 계산**　한글처럼 폭이 넓은 문자는 두 칸으로 세고 결합 부호 중 Mn과 Me는 폭을 더하지 않습니다.
 
@@ -2321,7 +2308,7 @@ python @ledger list --limit 3
 
 **핵심 답변**　“같은 폴더의 임시 파일에 쓰기를 마친 뒤 os.replace로 원본을 교체합니다. 교체가 실패했을 때 원본이 보존되는지는 권한 오류를 강제로 발생시켜 검증했습니다.”
 
-**자동 시연**　`python demo.py 5-4 --step` · [이 문항의 시연 코드](../demo.py#L493)
+**자동 시연**　`python demo.py 5-4 --step` · [이 문항의 시연 코드](../demo.py#L494)
 
 **실제 교체 지점**　임시 경로에 결과를 완성한 뒤 os.replace가 원본 경로를 교체합니다. 교체가 실패해도 finally가 실행됩니다.
 
