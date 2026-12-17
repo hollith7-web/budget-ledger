@@ -1214,7 +1214,113 @@ python -m unittest discover -s tests -k file_lock -v
 
 ### 3-1. list/search 스트리밍을 어떻게 구현했고 왜 유리한가?
 
-**핵심 답변**　“파일을 한 줄씩 읽어 `yield`로 거래를 전달합니다. `list`는 `islice`로 요청한 건수에서 멈추고, `search`는 조건을 통과한 거래만 전달합니다. 저장할 때 최신순을 유지해 조회할 때 전체 거래를 모아 정렬할 필요가 없습니다. 검색 결과가 없어도 메모리에 거래를 쌓지 않지만 파일 끝까지 검사할 수 있습니다.”
+**핵심 답변**　“목록과 검색 모두 거래를 한 건씩 받아 처리합니다. 목록은 요청한 건수에서 멈추고, 검색은 조건에 맞는 거래만 화면에 보냅니다. 거래 전체를 메모리에 쌓거나 조회할 때 다시 정렬할 필요가 없습니다.”
+
+**① 한 줄씩 읽기**　[`read_rows()`](../budget_app/storage.py#L37-L51)가 JSONL 한 줄을 해석합니다. [`iter_transactions()`](../budget_app/storage.py#L138-L145)는 그 결과가 최신순인지 확인하고 `yield transaction`으로 거래 한 건을 전달합니다.
+
+<details>
+<summary>코드 보기 · JSONL 한 줄이 거래 한 건으로 전달되는 과정</summary>
+
+[storage.py · read_rows · 37–51행](../budget_app/storage.py#L37-L51)
+
+```python
+def read_rows(path: Path, decode: Callable[[dict[str, object]], T]) -> Iterator[T]:
+    with path.open(encoding="utf-8") as stream:
+        for line_number, line in enumerate(stream, start=1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError("JSON 객체가 필요합니다.")
+                yield decode(row)
+            except (ValueError, KeyError, LedgerError) as error:
+                raise LedgerError(
+                    f"{path.name} {line_number}행을 읽을 수 없습니다. {error}",
+                    "데이터 폴더를 복사해 보존한 뒤 해당 행을 확인하거나 정상 백업으로 복구하세요.",
+                ) from None
+```
+
+[storage.py · iter_transactions · 138–145행](../budget_app/storage.py#L138-L145)
+
+```python
+def iter_transactions(self) -> Iterator[Transaction]:
+    previous_key: tuple[str, str, str] | None = None
+    with closing(read_rows(self.path, Transaction.from_row)) as rows:
+        for transaction in rows:
+            if previous_key is not None and transaction.order_key >= previous_key:
+                raise LedgerError("거래 저장 파일의 순서가 올바르지 않거나 동일한 거래가 반복됩니다.", "정상 백업으로 복구하거나 CSV로 작성해 import 하세요.")
+            previous_key = transaction.order_key
+            yield transaction
+```
+
+</details>
+
+**② 목록에서 멈추기**　[`list --limit 2`](../budget_app/cli.py#L94-L97)를 실행하면 `islice`가 두 건만 요청합니다. 세 번째 거래는 해석하지 않고 `closing`이 제너레이터를 닫습니다.
+
+<details>
+<summary>코드 보기 · list_transactions에서 islice로 조회 건수 제한</summary>
+
+[cli.py · list_transactions · 94–97행](../budget_app/cli.py#L94-L97)
+
+```python
+def list_transactions(service: LedgerService, args: argparse.Namespace) -> None:
+    limit = positive_int(args.limit, "조회 건수")
+    with closing(service.repository.iter_transactions()) as rows:
+        print_transactions(islice(rows, min(limit, sys.maxsize)), service.categories())
+```
+
+</details>
+
+**③ 검색에서 골라내기**　[`search()`](../budget_app/service.py#L135-L140)는 `criteria.matches(transaction)`이 참일 때만 거래를 전달합니다. 첫 식비를 찾은 뒤에도 다음 식비가 있을 수 있어 기본 앱은 끝까지 검사합니다. **결과를 모아 두지 않아 메모리를 아끼지만, 검사할 행 수까지 줄어드는 것은 아닙니다.**
+
+<details>
+<summary>코드 보기 · search에서 조건을 통과한 거래만 yield</summary>
+
+[service.py · LedgerService.search · 135–140행](../budget_app/service.py#L135-L140)
+
+```python
+def search(self, criteria: TransactionFilter) -> Iterator[Transaction]:
+    """최신순 일치 거래를 전달한다. 저장 레코드가 손상되면 LedgerError가 발생한다."""
+    with closing(self.repository.iter_transactions()) as transactions:
+        for transaction in transactions:
+            if criteria.matches(transaction):
+                yield transaction
+```
+
+</details>
+
+**④ 최신순을 유지하는 방법**　[거래 저장 시](../budget_app/storage.py#L154-L158) 기존 거래와 새 거래를 [`newest_first()`](../budget_app/storage.py#L126-L127)로 합칩니다. 정렬 기준은 거래일, 등록 시각, ID 순입니다. 그래서 목록과 검색은 파일 순서대로 읽으면 됩니다.
+
+<details>
+<summary>코드 보기 · 정렬 기준과 최신순 병합 저장</summary>
+
+[models.py · Transaction.order_key · 135–137행](../budget_app/models.py#L135-L137)
+
+```python
+@property
+def order_key(self) -> tuple[str, str, str]:
+    return self.date, self.created_at, self.id
+```
+
+[storage.py · newest_first · 126–127행](../budget_app/storage.py#L126-L127)
+
+```python
+def newest_first(*streams: Iterable[Transaction]) -> Iterator[Transaction]:
+    return heapq.merge(*streams, key=lambda transaction: transaction.order_key, reverse=True)
+```
+
+[storage.py · TransactionRepository.rewrite · 154–158행](../budget_app/storage.py#L154-L158)
+
+```python
+def rewrite(self, additions: Iterable[Transaction] = (), *, remove_id: str | None = None) -> None:
+    with atomic_path(self.path) as staged:
+        with closing(self.iter_transactions()) as existing:
+            retained = (transaction for transaction in existing if transaction.id != remove_id)
+            write_transactions(staged, newest_first(retained, additions))
+```
+
+</details>
 
 **자동 시연**　`python demo.py 3-1 --step` · [이 문항의 시연 코드](../demo.py#L307)
 
@@ -1230,62 +1336,6 @@ python -m unittest discover -s tests -k file_lock -v
 | 4. 한도 도달 | `islice`가 세 번째 거래를 요청하지 않고 종료합니다. `closing`이 제너레이터를 닫아 파일을 해제합니다. |
 
 **추가 질문 · 왜 return으로 한 건씩 반환하지 않았나요?**　일반 함수가 `return`하면 그 호출은 끝납니다. `yield`는 다음 요청 때 이어서 읽을 위치를 보존합니다. 반대로 특정 ID를 한 번만 찾는 `get()`은 첫 일치에서 바로 `return`하는 편이 목적에 맞습니다. 끝까지 읽은 제너레이터를 처음부터 다시 순회하려면 새로 만들어야 합니다. [ID 조회](../budget_app/storage.py#L147-L152)
-
-**한 줄씩 해석**　파일의 각 줄을 JSON 객체로 변환하고 decode한 결과를 yield합니다. 소비자가 다음 값을 요청할 때 실행을 이어갑니다.
-
-<details>
-<summary>구현 코드 보기 · read_rows</summary>
-
-[budget_app/storage.py · read_rows · 37–46행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L37-L46)
-
-```python
-def read_rows(path: Path, decode: Callable[[dict[str, object]], T]) -> Iterator[T]:
-    with path.open(encoding="utf-8") as stream:
-        for line_number, line in enumerate(stream, start=1):
-            if not line.strip():
-                continue
-            try:
-                row = json.loads(line)
-                if not isinstance(row, dict):
-                    raise ValueError("JSON 객체가 필요합니다.")
-                yield decode(row)
-```
-
-</details>
-
-**목록에서 조기 중단**　islice가 최대 N건만 요청합니다. 마지막 줄에 도달하기 전에 끝나도 closing이 제너레이터를 닫습니다.
-
-<details>
-<summary>구현 코드 보기 · list_transactions</summary>
-
-[budget_app/cli.py · list_transactions · 94–97행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/cli.py#L94-L97)
-
-```python
-def list_transactions(service: LedgerService, args: argparse.Namespace) -> None:
-    limit = positive_int(args.limit, "조회 건수")
-    with closing(service.repository.iter_transactions()) as rows:
-        print_transactions(islice(rows, min(limit, sys.maxsize)), service.categories())
-```
-
-</details>
-
-**검색에서 선별 전달**　검색은 일치한 거래만 전달합니다. 결과가 없으면 마지막 행까지 검사할 수 있어 메모리 절약과 검색 시간은 따로 평가합니다.
-
-<details>
-<summary>구현 코드 보기 · LedgerService.search</summary>
-
-[budget_app/service.py · LedgerService.search · 135–140행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L135-L140)
-
-```python
-def search(self, criteria: TransactionFilter) -> Iterator[Transaction]:
-    """최신순 일치 거래를 전달한다. 저장 레코드가 손상되면 LedgerError가 발생한다."""
-    with closing(self.repository.iter_transactions()) as transactions:
-        for transaction in transactions:
-            if criteria.matches(transaction):
-                yield transaction
-```
-
-</details>
 
 **두 번째 행을 읽었는지 검사**　정상 첫 행 뒤에 손상된 행을 둡니다. 한도를 1에서 2로 바꿨을 때만 오류가 발생하면 첫 조회가 두 번째 행을 해석하지 않았음을 확인할 수 있습니다.
 
