@@ -35,6 +35,89 @@ python -m unittest discover -s tests -v
 
 **발표 답변**　“여덟 명령 모두 시연과 테스트에서 기대한 결과를 확인했습니다. 거래 하나가 등록되고 수정되고 사라질 때까지는 ID로 추적합니다. 여러 거래를 모아 검색·집계하거나 CSV로 교환할 때는 날짜, 금액, 건수를 대조합니다.”
 
+**거래 추가**　등록된 카테고리와 날짜를 검사한 뒤 거래를 만들고 저장합니다. 반환된 거래의 ID로 이후 변경을 추적합니다. [budget_app/service.py · LedgerService.add · 109–113행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L109-L113)
+
+```python
+def add(self, date_value: str, details: TransactionDetails) -> Transaction:
+    require_category(details.category, self.categories())
+    transaction = Transaction.create(valid_date(date_value), details)
+    self.repository.rewrite((transaction,))
+    return transaction
+```
+
+**최신순 목록**　저장된 순서에서 지정한 건수만 꺼내 표에 전달합니다. [budget_app/cli.py · list_transactions · 94–97행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/cli.py#L94-L97)
+
+```python
+def list_transactions(service: LedgerService, args: argparse.Namespace) -> None:
+    limit = positive_int(args.limit, "조회 건수")
+    with closing(service.repository.iter_transactions()) as rows:
+        print_transactions(islice(rows, min(limit, sys.maxsize)), service.categories())
+```
+
+**조건 검색**　각 거래가 조건을 모두 충족할 때만 호출자에게 전달합니다. [budget_app/service.py · LedgerService.search · 135–140행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L135-L140)
+
+```python
+def search(self, criteria: TransactionFilter) -> Iterator[Transaction]:
+    """최신순 일치 거래를 전달한다. 저장 레코드가 손상되면 LedgerError가 발생한다."""
+    with closing(self.repository.iter_transactions()) as transactions:
+        for transaction in transactions:
+            if criteria.matches(transaction):
+                yield transaction
+```
+
+**월별 합계**　해당 월의 수입과 지출을 나눠 누적하고, 지출은 카테고리별로 더한 뒤 상위 N개를 고릅니다. [budget_app/service.py · LedgerService.summary · 147–155행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L147-L155)
+
+```python
+for transaction in self.search(criteria):
+    count += 1
+    if transaction.type == "income":
+        income += transaction.amount
+    else:
+        expense += transaction.amount
+        expenses[transaction.category] = expenses.get(transaction.category, 0) + transaction.amount
+ranking = sorted(expenses.items(), key=lambda item: (-item[1], item[0]))[:top]
+return MonthlySummary(count, income, expense, ranking, self.budget(month))
+```
+
+**CSV 내보내기**　헤더를 먼저 쓰고 조건에 맞는 행마다 건수를 하나씩 올립니다. [budget_app/service.py · LedgerService.export_csv · 184–192행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L184-L192)
+
+```python
+    with staged.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream)
+        # UTF-8 출력의 첫 행에는 고정된 교환 스키마 순서로 헤더를 쓴다.
+        writer.writerow(CSV_COLUMNS)
+        with closing(self.search(TransactionFilter(window=window))) as rows:
+            for row in rows:
+                writer.writerow((row.date, row.type, row.category, row.amount, row.memo, ",".join(row.tags)))
+                count += 1
+return count
+```
+
+**CSV 가져오기**　등록 목록을 사용해 행을 검사하고 저장소가 반영한 건수를 반환합니다. [budget_app/service.py · LedgerService.import_csv · 171–175행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L171-L175)
+
+```python
+def import_csv(self, source: Path) -> int:
+    """반영 건수를 반환한다. 행 검증 실패 시 LedgerError와 함께 배치 전체를 취소한다."""
+    self.files.check_csv_path(source)
+    with closing(csv_transactions(source, self.categories())) as transactions:
+        return self.repository.merge_batch(transactions)
+```
+
+**거래 수정**　기존 ID의 행을 제외하면서 수정본 한 건을 병합합니다. [budget_app/service.py · LedgerService.update · 128–129행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L128-L129)
+
+```python
+self.repository.rewrite((updated,), remove_id=current.id)
+return updated
+```
+
+**거래 삭제**　대상을 먼저 찾고 해당 ID만 제외해 파일을 다시 씁니다. [budget_app/service.py · LedgerService.delete · 131–133행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L131-L133)
+
+```python
+def delete(self, transaction_id: str) -> None:
+    current = self.repository.get(transaction_id)
+    self.repository.rewrite(remove_id=current.id)
+```
+
 | 명령 | 평가자가 확인할 관찰값 |
 | --- | --- |
 | import | 샘플을 한 번 가져오면 `imported=5, skipped=0`입니다. |
@@ -47,8 +130,6 @@ python -m unittest discover -s tests -v
 | delete | 그 ID를 삭제한 후 간식에만 붙인 태그로 검색하면 빈 결과가 나옵니다. |
 
 **추가 질문 · 왜 이 순서인가요?** 샘플만 있는 시점에 합계와 내보내기 건수를 검증하면 기대값이 고정됩니다. 그 뒤 별도 거래로 변경과 삭제를 시연하면 수정 대상도 분명합니다. [실행 명령과 기대 출력](../README.md#평가-시연)
-
-**코드 근거**　[cli.add](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/cli.py#L87) · [cli.list_transactions](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/cli.py#L94) · [service.search](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L135) · [service.summary](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L142) · [service.export_csv](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L177) · [service.import_csv](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L171) · [service.update](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L115) · [service.delete](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L131) · [테스트 L152](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L152)
 
 **데모 실행**
 
@@ -67,9 +148,35 @@ python -m unittest discover -s tests -k update_delete -v
 
 **발표 답변**　“명령마다 Python 프로세스가 종료됩니다. 다음 명령이 같은 데이터 폴더를 열면 거래는 transactions.jsonl, 이름은 categories.jsonl, 월 예산은 budgets.jsonl에서 다시 읽습니다. 반복 규칙까지 포함해 영구 저장 파일이 네 개입니다.”
 
-**판정**　첫 시연 블록 직후라면 최신 거래는 1월 30일, 목록에는 food·rent·salary·transport가 있고 예산은 500,000원입니다. 예산 변경 블록까지 실행했다면 200,000원이 맞습니다. 빈 폴더에서는 잠금을 얻은 뒤 누락된 파일을 생성합니다. 파일 수와 실제 값의 복원을 함께 확인합니다. [저장소](../budget_app/storage.py)
+**영구 저장 대상**　거래·카테고리·예산·반복 규칙에 각각 독립된 경로를 둡니다. 백업도 이 네 경로를 사용합니다. [budget_app/storage.py · DataFiles.records · 97–99행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L97-L99)
 
-**코드 근거**　[storage.records](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L98) · [storage.session](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L106) · [service.categories](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L84) · [service.budget](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L164) · [테스트 L104](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L104)
+```python
+@property
+def records(self) -> tuple[Path, ...]:
+    return self.transactions, self.categories, self.budgets, self.recurring
+```
+
+**재실행 시 초기화**　잠금을 얻은 뒤 없는 파일만 빈 상태로 만듭니다. 기존 파일이 있으면 초기화 단계를 건너뜁니다. [budget_app/storage.py · DataFiles.session · 115–118행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L115-L118)
+
+```python
+for path in self.records:
+    if not path.exists():
+        replace_rows(path, ())
+yield
+```
+
+**예산 재조회**　새 프로세스가 예산 파일을 열어 월이 일치하는 금액을 반환하므로 이전 명령에서 저장한 값이 보입니다. [budget_app/service.py · LedgerService.budget · 164–169행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L164-L169)
+
+```python
+def budget(self, month: str) -> int | None:
+    with closing(read_rows(self.files.budgets, decode_budget)) as budgets:
+        for key, amount in budgets:
+            if key == month:
+                return amount
+    return None
+```
+
+**판정**　첫 시연 블록 직후라면 최신 거래는 1월 30일, 목록에는 food·rent·salary·transport가 있고 예산은 500,000원입니다. 예산 변경 블록까지 실행했다면 200,000원이 맞습니다. 빈 폴더에서는 잠금을 얻은 뒤 누락된 파일을 생성합니다. 파일 수와 실제 값의 복원을 함께 확인합니다. [저장소](../budget_app/storage.py)
 
 **데모 실행**
 
@@ -88,9 +195,37 @@ python @ledger budget get --month 2024-01
 
 **발표 답변**　“새 이름을 등록하면 바로 목록에 나타나고 미사용 이름은 삭제할 수 있습니다. 삭제할 때는 기존 거래와 반복 규칙을 모두 확인합니다. 어느 한쪽이라도 참조하면 삭제를 차단해 다음 조회와 반복 거래 생성에 필요한 이름을 보존합니다.”
 
-**판정**　practice는 삭제되고 샘플의 food는 남습니다. 마지막 코드는 1입니다. food를 정리하려면 해당 거래를 검색하고 각각의 ID에 `update --id ID --category 대체이름`을 적용합니다. 반복 규칙이 쓰는 이름이라면 규칙도 먼저 정리해야 합니다. [삭제 정책](../budget_app/service.py)
+**목록과 등록**　이름을 파일에서 읽어 집합으로 만들고, 중복 이름을 거절한 뒤 새 이름을 합쳐 저장합니다. [budget_app/service.py · LedgerService.categories · 84–93행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L84-L93)
 
-**코드 근거**　[service.add_category](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L87) · [service.remove_category](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L95) · [cli.list_categories](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/cli.py#L166) · [테스트 L152](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L152) · [테스트 L264](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L264)
+```python
+def categories(self) -> set[str]:
+    return set(read_rows(self.files.categories, decode_category))
+
+def add_category(self, name: str) -> str:
+    name = valid_category(name)
+    categories = self.categories()
+    if name in categories:
+        raise LedgerError(f"이미 등록된 카테고리입니다 ({name!r}).", "category list에서 기존 이름을 확인하세요.")
+    self.save_categories(categories | {name})
+    return name
+```
+
+**삭제 판단**　먼저 거래를 검색하고 이어서 반복 규칙을 확인합니다. 두 검사 중 하나라도 예외가 발생하면 마지막 저장문까지 도달하지 않습니다. [budget_app/service.py · LedgerService.remove_category · 95–104행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L95-L104)
+
+```python
+def remove_category(self, name: str) -> str:
+    categories = self.categories()
+    name = require_category(name, categories)
+    with closing(self.repository.iter_transactions()) as transactions:
+        if any(transaction.category == name for transaction in transactions):
+            raise LedgerError(f"거래가 사용 중인 카테고리입니다 ({name!r}).", "search --category로 거래를 찾고 update --id ID --category 대체이름으로 등록된 카테고리에 옮기세요.")
+    if any(rule.details.category == name for rule in self.rules()):
+        raise LedgerError(f"반복 규칙이 사용 중인 카테고리입니다 ({name!r}).", "recurring list로 확인하고 관련 규칙을 삭제하세요.")
+    self.save_categories(categories - {name})
+    return name
+```
+
+**판정**　practice는 삭제되고 샘플의 food는 남습니다. 마지막 코드는 1입니다. food를 정리하려면 해당 거래를 검색하고 각각의 ID에 `update --id ID --category 대체이름`을 적용합니다. 반복 규칙이 쓰는 이름이라면 규칙도 먼저 정리해야 합니다. [삭제 정책](../budget_app/service.py)
 
 **데모 실행**
 
@@ -110,6 +245,29 @@ $LASTEXITCODE
 
 **발표 답변**　“예산은 월별로 저장합니다. 사용률의 분자는 그달의 총지출입니다. 예산과 지출을 원 단위 정수로 비교해 초과 여부를 결정하고, 화면에 표시할 비율은 소수 첫째 자리까지 계산합니다.”
 
+**예산 저장**　월을 키로 사용해 금액을 갱신합니다. 같은 월을 다시 설정하면 해당 월의 값이 바뀝니다. [budget_app/service.py · LedgerService.set_budget · 157–162행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L157-L162)
+
+```python
+def set_budget(self, month: str, amount: int) -> None:
+    budgets = dict(read_rows(self.files.budgets, decode_budget))
+    previous = budgets.get(month)
+    budgets[month] = amount
+    replace_rows(self.files.budgets, ({"month": key, "amount": value} for key, value in sorted(budgets.items())))
+    logging.getLogger("budget_app").debug("budget month=%s previous=%s new=%d", month, previous, amount)
+```
+
+**사용률과 경고**　표시용 비율은 소수 첫째 자리로 반올림합니다. 경고는 원 단위 지출과 예산을 직접 비교하므로 정확히 100%일 때는 발생하지 않습니다. [budget_app/cli.py · summary · 134–140행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/cli.py#L134-L140)
+
+```python
+if report.budget is not None:
+    used = Decimal(report.expense) * 100 / report.budget
+    print(f"예산: {report.budget:,}원 (사용률 {used:.1f}%)")
+    if report.expense > report.budget:
+        print(f"[경고] 예산 초과 ({report.expense - report.budget:,}원)")
+    else:
+        print("예산 초과 아님")
+```
+
 | 같은 지출 215,000원에서 설정할 예산 | 사용률 | 확인할 결과 |
 | ---: | ---: | --- |
 | 500,000원 | 43.0% | 예산 이내 |
@@ -117,8 +275,6 @@ $LASTEXITCODE
 | 200,000원 | 107.5% | 15,000원 초과 경고 |
 
 **시연**　각 금액으로 `budget set --month 2024-01 --amount 금액`을 실행한 뒤 새 명령으로 `budget get --month 2024-01`과 `summary --month 2024-01`을 실행합니다. 예산이 설정된 빈 달은 합계 0원, 사용률 0.0%입니다. [경계값 테스트](../tests/test_cli.py)
-
-**코드 근거**　[service.set_budget](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L157) · [service.summary](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L142) · [cli.summary](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/cli.py#L124) · [테스트 L175](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L175)
 
 **데모 실행**
 
@@ -137,14 +293,45 @@ foreach ($amount in 500000,215000,200000,500000) {
 
 **발표 답변**　“내보낸 첫 줄은 date,type,category,amount,memo,tags입니다. UTF-8로 기록하고 가져올 때는 BOM이 있는 UTF-8도 받습니다. 앞의 네 열이 필수이며 가져오기는 헤더 이름으로 열을 찾습니다.”
 
+**교환 스키마**　필수 네 열 뒤에 선택 열인 메모와 태그를 붙여 출력 순서를 고정합니다. [budget_app/service.py · 22–23행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L22-L23)
+
+```python
+CSV_REQUIRED = ("date", "type", "category", "amount")
+CSV_COLUMNS = (*CSV_REQUIRED, "memo", "tags")
+```
+
+**입력 인코딩과 헤더**　UTF-8 BOM을 허용하고 필수 열 누락과 중복된 헤더 이름을 검사합니다. [budget_app/service.py · csv_transactions · 55–63행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L55-L63)
+
+```python
+with source.open(encoding="utf-8-sig", newline="") as stream:
+    reader = csv.DictReader(stream, strict=True)
+    try:
+        headers = reader.fieldnames or []
+        missing = set(CSV_REQUIRED).difference(headers)
+        if missing:
+            raise LedgerError(f"필수 CSV 열이 없습니다 ({', '.join(sorted(missing))}).", "date,type,category,amount 헤더를 포함하세요.")
+        if len(set(headers)) != len(headers):
+            raise LedgerError("CSV에 중복된 열 이름이 있습니다.", "각 열에 서로 다른 이름을 사용하세요.")
+```
+
+**출력 인코딩과 인용 처리**　UTF-8 파일에 csv.writer로 헤더와 거래를 기록합니다. 태그들을 한 셀로 합치면 writer가 쉼표가 든 셀에 큰따옴표를 붙입니다. [budget_app/service.py · LedgerService.export_csv · 184–190행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L184-L190)
+
+```python
+with staged.open("w", encoding="utf-8", newline="") as stream:
+    writer = csv.writer(stream)
+    # UTF-8 출력의 첫 행에는 고정된 교환 스키마 순서로 헤더를 쓴다.
+    writer.writerow(CSV_COLUMNS)
+    with closing(self.search(TransactionFilter(window=window))) as rows:
+        for row in rows:
+            writer.writerow((row.date, row.type, row.category, row.amount, row.memo, ",".join(row.tags)))
+```
+
 ```csv
 date,type,category,amount,memo,tags
 2024-01-15,expense,food,15000,"점심, 음료 포함","meal,weekdays"
 ```
 
 **추가 질문 · 쉼표를 기준으로 직접 자르면 어떻게 되나요?** 이 예에서 메모와 태그가 각각 두 열로 쪼개집니다. 표준 csv 모듈은 따옴표로 감싼 범위를 한 셀로 복원합니다. 그 뒤 tags 셀 안의 두 이름을 분리합니다. 왕복 시 날짜·타입·금액·카테고리·메모·태그를 대조하고, import가 새 ID를 발급한다는 점도 설명합니다. [교환 코드](../budget_app/service.py)
-
-**코드 근거**　[service.csv_transactions](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L54) · [service.export_csv](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L177) · [models.split_tags](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/models.py#L65) · [테스트 L196](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L196)
 
 **데모 실행**
 
@@ -163,9 +350,43 @@ python -m unittest discover -s tests -k csv_round_trip -v
 
 **발표 답변**　“입력 검증은 원인과 해결 힌트를 담은 LedgerError를 발생시킵니다. 파일 열기나 교체에서 발생한 OSError도 CLI 진입점의 handle_errors가 받아 stderr에 두 줄로 안내합니다.”
 
-**판정**　첫 명령은 양수 정수를 입력하라는 힌트, 둘째는 파일 경로·권한을 확인하라는 힌트가 나옵니다. 각 결과에 `[오류]`와 `[힌트]`가 있고 Python의 `Traceback`이 사용자 화면에 출력되지 않는지 봅니다. [예외 처리](../budget_app/cli.py)
+**입력 오류 발생**　숫자로만 구성되고 0보다 커야 값을 반환합니다. 실패하면 원인과 입력 예시를 LedgerError에 담습니다. [budget_app/models.py · positive_int · 38–46행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/models.py#L38-L46)
 
-**코드 근거**　[models.positive_int](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/models.py#L38) · [models.LedgerError](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/models.py#L14) · [cli.handle_errors](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/cli.py#L30) · [테스트 L121](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L121)
+```python
+def positive_int(value: str, field: str) -> int:
+    try:
+        if re.fullmatch(r"[0-9]+", value.strip()):
+            number = int(value)
+            if number > 0:
+                return number
+    except ValueError:
+        pass
+    raise LedgerError(f"{field} 값이 올바르지 않습니다 ({value!r}).", "0보다 큰 정수를 입력하세요. 예: 15000")
+```
+
+**입력 오류 처리**　사용자 입력 오류에서는 예외에 저장한 힌트를 그대로 가져옵니다. [budget_app/cli.py · handle_errors · 36–37행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/cli.py#L36-L37)
+
+```python
+except LedgerError as error:
+    reason, hint = str(error), error.hint
+```
+
+**파일 오류 처리**　파일 접근 오류에서는 운영체제가 전한 원인에 경로와 권한을 확인하는 안내를 붙입니다. [budget_app/cli.py · handle_errors · 43–44행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/cli.py#L43-L44)
+
+```python
+except OSError as error:
+    reason, hint = f"파일 또는 장치에 접근할 수 없습니다 ({error}).", "경로, 접근 권한, 여유 공간과 다른 프로그램에서 파일을 열었는지 확인하세요."
+```
+
+**사용자에게 전달**　두 경로가 여기서 합쳐집니다. 이유와 힌트를 표준 오류로 보내고 종료 코드를 반환합니다. [budget_app/cli.py · handle_errors · 47–49행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/cli.py#L47-L49)
+
+```python
+print(f"[오류] {printable(reason)}", file=sys.stderr)
+print(f"[힌트] {printable(hint)}", file=sys.stderr)
+return exit_code
+```
+
+**판정**　첫 명령은 양수 정수를 입력하라는 힌트, 둘째는 파일 경로·권한을 확인하라는 힌트가 나옵니다. 각 결과에 `[오류]`와 `[힌트]`가 있고 Python의 `Traceback`이 사용자 화면에 출력되지 않는지 봅니다. [예외 처리](../budget_app/cli.py)
 
 **데모 실행**
 
@@ -182,9 +403,45 @@ python @ledger import --from (Join-Path $demo 'missing.csv')
 
 **발표 답변**　“문구와 별도로 셸이 받은 종료 코드를 확인합니다. main이 반환한 값을 패키지 진입점이 SystemExit에 전달하므로 다른 프로그램도 성공과 실패를 구분할 수 있습니다.”
 
-**판정**　차례대로 1과 0입니다. 종료 코드는 다음 외부 명령을 실행하기 전에 읽어야 합니다. Ctrl+C 중단은 130이며 Bash에서는 직전 결과를 `echo $?`로 확인합니다. [실행 진입점](../budget_app/__main__.py)
+**성공 경로**　핸들러가 정상적으로 끝나고 세션을 닫으면 0을 반환합니다. [budget_app/cli.py · execute · 298–302행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/cli.py#L298-L302)
 
-**코드 근거**　[cli.handle_errors](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/cli.py#L30) · [cli.main](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/cli.py#L306) · [__main__.SystemExit](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/__main__.py#L4) · [테스트 L94](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L94)
+```python
+def execute(args: argparse.Namespace) -> int:
+    files = DataFiles(args.data_dir.resolve())
+    with files.session():
+        args.handler(LedgerService(files), args)
+    return 0
+```
+
+**오류 코드 결정**　오류 기본값은 1입니다. 키보드 중단은 130이고 입력 스트림이 끝난 경우는 1입니다. [budget_app/cli.py · handle_errors · 33–40행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/cli.py#L33-L40)
+
+```python
+exit_code = 1
+try:
+    return function(*args, **kwargs)
+except LedgerError as error:
+    reason, hint = str(error), error.hint
+except (KeyboardInterrupt, EOFError) as error:
+    reason, hint = "입력이 중단되었습니다.", "명령을 다시 실행하고 입력을 끝까지 완료하세요."
+    exit_code = 130 if isinstance(error, KeyboardInterrupt) else 1
+```
+
+**실패 경로**　오류 안내 뒤에 결정한 종료 코드를 호출자에게 돌려줍니다. [budget_app/cli.py · handle_errors · 47–49행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/cli.py#L47-L49)
+
+```python
+print(f"[오류] {printable(reason)}", file=sys.stderr)
+print(f"[힌트] {printable(hint)}", file=sys.stderr)
+return exit_code
+```
+
+**셸에 전달**　패키지 진입점이 main의 반환값을 SystemExit에 넘깁니다. 이 값이 PowerShell에서 확인하는 종료 코드입니다. [budget_app/__main__.py · 3–4행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/__main__.py#L3-L4)
+
+```python
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+
+**판정**　차례대로 1과 0입니다. 종료 코드는 다음 외부 명령을 실행하기 전에 읽어야 합니다. Ctrl+C 중단은 130이며 Bash에서는 직전 결과를 `echo $?`로 확인합니다. [실행 진입점](../budget_app/__main__.py)
 
 **데모 실행**
 
@@ -205,13 +462,86 @@ $LASTEXITCODE
 
 **발표 답변 · 왜 나눴나요?**　“한 가지 규칙이 바뀌었을 때 고칠 곳을 쉽게 찾고, 여러 명령이 같은 규칙을 쓰도록 모듈을 나눴습니다. 예를 들어 거래 추가, 수정, CSV 가져오기에 날짜 검사 코드를 각각 작성하면 한 곳만 수정했을 때 같은 날짜가 어떤 명령에서는 통과하고 다른 명령에서는 거부될 수 있습니다. 그래서 세 경로가 모두 `models.py`의 `valid_date()`를 호출하도록 했습니다. 날짜 오류가 생기면 이 함수에 입력값을 직접 넣어 확인한 다음, 각 명령이 오류를 제대로 처리하는지 검사할 수 있습니다.” [날짜 검증](../budget_app/models.py#L20) · [거래 추가](../budget_app/cli.py#L87) · [거래 수정](../budget_app/service.py#L115) · [CSV 가져오기](../budget_app/service.py#L54)
 
+**공통 날짜 검증**　형식과 달력상 존재 여부를 한 함수에서 확인합니다. 이 함수만 호출해 윤년 경계를 테스트할 수 있습니다. [budget_app/models.py · valid_date · 20–27행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/models.py#L20-L27)
+
+```python
+def valid_date(value: str) -> str:
+    value = value.strip()
+    try:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            raise ValueError
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        raise LedgerError(f"날짜가 올바르지 않습니다 ({value!r}).", "실제로 존재하는 날짜를 YYYY-MM-DD로 입력하세요. 예: 2024-02-29") from None
+```
+
+**추가 경로의 재사용**　새 거래를 만들 때도 같은 날짜 검사를 거칩니다. [budget_app/service.py · LedgerService.add · 109–111행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L109-L111)
+
+```python
+def add(self, date_value: str, details: TransactionDetails) -> Transaction:
+    require_category(details.category, self.categories())
+    transaction = Transaction.create(valid_date(date_value), details)
+```
+
+**가져오기 경로의 재사용**　CSV에 적힌 날짜도 같은 함수를 통과합니다. 검사 기준을 바꾸는 위치가 한곳으로 모입니다. [budget_app/service.py · csv_transactions · 72–72행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L72-L72)
+
+```python
+yield Transaction.create(valid_date(row["date"]), details)
+```
+
 **발표 답변 · 어떻게 나눴나요?**　“거래일을 수정할 때 `cli.py`는 ID와 변경 옵션을 받고, `service.py`는 기존 거래를 조회해 변경할 필드를 정합니다. `models.py`의 검증 함수가 날짜를 확인하고 `storage.py`가 수정본을 올바른 위치에 기록합니다. 화면 정렬은 `formatting.py`, 실행 진단은 `diagnostics.py`에서 처리합니다.”
+
+**CLI에서 변경 요청 구성**　사용자가 지정한 옵션만 모아 서비스에 전달합니다. 옵션 이름이나 출력 문구가 바뀌면 여기부터 봅니다. [budget_app/cli.py · update · 113–116행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/cli.py#L113-L116)
+
+```python
+def update(service: LedgerService, args: argparse.Namespace) -> None:
+    changes = {key: getattr(args, key) for key in EDITABLE_FIELDS if getattr(args, key) is not None}
+    transaction = service.update(args.id, changes)
+    print(f"[수정 완료] id={transaction.id}")
+```
+
+**서비스의 수정 판단**　기존 거래를 불러오고 수정 항목이 있는지 검사합니다. 날짜가 주어지지 않으면 기존 값을 사용합니다. [budget_app/service.py · LedgerService.update · 115–129행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L115-L129)
+
+```python
+def update(self, transaction_id: str, changes: dict[str, str]) -> Transaction:
+    current = self.repository.get(transaction_id)
+    if not changes:
+        raise LedgerError("수정할 항목이 없습니다.", "update --help에서 변경할 옵션을 확인하세요.")
+    updated = replace(
+        current,
+        date=valid_date(changes.get("date", current.date)),
+        type=valid_type(changes.get("type", current.type)),
+        category=require_category(changes.get("category", current.category), self.categories()),
+        amount=positive_int(changes["amount"], "금액") if "amount" in changes else current.amount,
+        memo=changes.get("memo", current.memo),
+        tags=split_tags(changes["tags"]) if "tags" in changes else current.tags,
+    )
+    self.repository.rewrite((updated,), remove_id=current.id)
+    return updated
+```
+
+**저장소의 파일 처리**　수정본과 기존 거래를 합쳐 쓰는 일은 저장소가 맡습니다. 읽기와 쓰기 구현을 확인할 때 CLI 옵션을 따라갈 필요가 없습니다. [budget_app/storage.py · TransactionRepository.rewrite · 154–158행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L154-L158)
+
+```python
+def rewrite(self, additions: Iterable[Transaction] = (), *, remove_id: str | None = None) -> None:
+    with atomic_path(self.path) as staged:
+        with closing(self.iter_transactions()) as existing:
+            retained = (transaction for transaction in existing if transaction.id != remove_id)
+            write_transactions(staged, newest_first(retained, additions))
+```
+
+**표시 형식**　금액 열의 폭을 바꾸려면 표를 구성하는 이 부분을 조정합니다. 숫자를 계산하는 월별 집계와 분리됩니다. [budget_app/formatting.py · print_transactions · 29–32행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/formatting.py#L29-L32)
+
+```python
+def format_row(transaction_id: str, date: str, kind: str, name: str, amount: str, memo: str, tags: str) -> str:
+    cells = (align(transaction_id, 35), align(date, 10), align(kind, 7), align(name, category_width),
+             align(amount, 13, right=True), memo, tags)
+    return " | ".join(cells)
+```
 
 **추가 질문 · 모듈 분리가 테스트에 어떤 도움이 되나요?**　윤년 처리를 점검한다면 파일을 만들거나 콘솔에 거래를 입력할 필요 없이 `valid_date("2024-02-29")`는 통과하고 `valid_date("2023-02-29")`는 `LedgerError`를 발생시키는지 확인할 수 있습니다. 그다음 CLI 테스트에서 잘못된 날짜를 입력했을 때 종료 코드가 1인지, 기존 파일이 보존됐는지 확인합니다. 이렇게 단계별로 검사하면 날짜 계산과 파일 처리 중 어디에서 문제가 생겼는지 좁힐 수 있습니다. [입력 오류와 파일 보존 테스트](../tests/test_cli.py#L121)
 
 **추가 질문 · 변경 요청을 어디서 처리하나요?** 출력 금액의 칸 너비를 바꾸면 포맷터를, 사용 중인 카테고리 삭제 조건을 바꾸면 서비스를 봅니다. 파일 교체 순서를 조정할 때는 저장소를 봅니다. 어느 계층이 입력을 받고 어떤 결과를 다음 계층에 넘기는지 실제 update 한 건을 기준으로 설명할 수 있습니다. [CLI](../budget_app/cli.py) · [서비스](../budget_app/service.py) · [저장소](../budget_app/storage.py)
-
-**코드 근거**　[cli.update](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/cli.py#L113) · [service.update](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L115) · [models.valid_date](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/models.py#L20) · [storage.rewrite](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L154) · [formatting.print_transactions](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/formatting.py#L26)
 
 **데모 실행**
 
@@ -227,7 +557,56 @@ python -m unittest discover -s tests -k update_delete -v
 
 **발표 답변 · 왜 이렇게 나눴나요?**　“어떤 정보가 있어야 그 판단을 할 수 있는지, 어떤 요구가 바뀌면 코드를 고쳐야 하는지를 기준으로 정했습니다. 거래 한 건의 정렬 키는 그 거래의 날짜와 등록 시각, ID만 알면 되므로 `Transaction`이 만듭니다. 반면 카테고리 삭제 가능 여부를 판단하려면 여러 거래와 반복 규칙을 함께 봐야 해서 `LedgerService`가 맡습니다. ID를 찾기 위해 파일을 읽거나 수정본을 안전하게 기록하는 작업은 저장 방식에 따라 바뀌므로 `TransactionRepository`에 모았습니다.” [정렬 키](../budget_app/models.py#L136) · [삭제 가능 여부 판단](../budget_app/service.py#L95) · [ID 조회와 재작성](../budget_app/storage.py#L147)
 
+**Transaction의 책임**　거래일, 등록 시각, ID는 한 거래의 값만으로 알 수 있습니다. 모델이 비교 기준을 제공하므로 정렬과 병합에서 같은 기준을 씁니다. [budget_app/models.py · Transaction.order_key · 135–137행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/models.py#L135-L137)
+
+```python
+@property
+def order_key(self) -> tuple[str, str, str]:
+    return self.date, self.created_at, self.id
+```
+
+**LedgerService의 책임**　한 카테고리를 지워도 되는지 판단하려면 거래 전체와 반복 규칙을 모두 알아야 합니다. 서비스가 두 자료를 확인하는 이유입니다. [budget_app/service.py · LedgerService.remove_category · 95–103행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L95-L103)
+
+```python
+def remove_category(self, name: str) -> str:
+    categories = self.categories()
+    name = require_category(name, categories)
+    with closing(self.repository.iter_transactions()) as transactions:
+        if any(transaction.category == name for transaction in transactions):
+            raise LedgerError(f"거래가 사용 중인 카테고리입니다 ({name!r}).", "search --category로 거래를 찾고 update --id ID --category 대체이름으로 등록된 카테고리에 옮기세요.")
+    if any(rule.details.category == name for rule in self.rules()):
+        raise LedgerError(f"반복 규칙이 사용 중인 카테고리입니다 ({name!r}).", "recurring list로 확인하고 관련 규칙을 삭제하세요.")
+    self.save_categories(categories - {name})
+```
+
+**TransactionRepository의 책임**　저장된 행을 어떤 순서로 읽어 ID를 찾는지는 저장소가 결정합니다. 서비스는 찾은 거래를 받거나 없는 ID라는 오류를 받습니다. [budget_app/storage.py · TransactionRepository.get · 147–152행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L147-L152)
+
+```python
+def get(self, transaction_id: str) -> Transaction:
+    with closing(self.iter_transactions()) as rows:
+        for transaction in rows:
+            if transaction.id == transaction_id:
+                return transaction
+    raise LedgerError(f"해당 ID의 거래가 없습니다 ({transaction_id!r}).", "list 또는 search로 거래 ID를 확인하세요.")
+```
+
 **추가 질문 · 그렇게 나누면 어떤 장점이 있나요?**　“요구가 바뀌었을 때 수정 범위가 줄고, 같은 기능을 여러 명령이 재사용하며, 문제가 생긴 단계도 따로 검사할 수 있습니다. 예를 들어 거래 금액이 0이면 서비스에서 검증에 실패하고, 정상 금액인데 파일 교체 권한이 없으면 저장 단계에서 실패합니다. 사용자가 수정에 실패했다는 같은 결과를 보더라도 두 원인을 각각 재현할 수 있습니다.” [금액 검증](../budget_app/models.py#L38) · [수정 실패 테스트](../tests/test_cli.py#L152) · [교체 실패 테스트](../tests/test_cli.py#L248)
+
+**세 클래스의 협력**　서비스는 기존 모델에서 수정본을 만들고 저장소에 반영을 요청합니다. ID와 등록 시각을 변경 목록에 넣지 않아 같은 거래로 추적할 수 있습니다. [budget_app/service.py · LedgerService.update · 119–129행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L119-L129)
+
+```python
+updated = replace(
+    current,
+    date=valid_date(changes.get("date", current.date)),
+    type=valid_type(changes.get("type", current.type)),
+    category=require_category(changes.get("category", current.category), self.categories()),
+    amount=positive_int(changes["amount"], "금액") if "amount" in changes else current.amount,
+    memo=changes.get("memo", current.memo),
+    tags=split_tags(changes["tags"]) if "tags" in changes else current.tags,
+)
+self.repository.rewrite((updated,), remove_id=current.id)
+return updated
+```
 
 | 변경 요청 | 먼저 확인할 클래스와 이유 | 얻는 장점 |
 | --- | --- | --- |
@@ -236,8 +615,6 @@ python -m unittest discover -s tests -k update_delete -v
 | 거래 파일의 쓰기 방식 개선 | [TransactionRepository.rewrite](../budget_app/storage.py#L154)가 기존 행과 새 거래를 병합합니다. | 추가·수정·삭제가 같은 쓰기 절차를 재사용하므로 공통 경로에서 안전성을 개선할 수 있습니다. |
 
 **예시**　15일 거래의 금액을 2,500원으로 고치면 서비스가 기존 거래를 가져와 변경 값을 검증합니다. 불변 데이터 클래스에서 replace로 같은 ID를 가진 수정본을 만들고 저장소에 넘깁니다. 저장소는 원래 ID의 행을 제외하고 수정본을 병합합니다. 메모리에서 수정본을 만든 시점과 디스크에 반영된 시점이 구별되므로, 쓰기 실패를 검증하기도 쉽습니다. [모델](../budget_app/models.py) · [수정 로직](../budget_app/service.py)
-
-**코드 근거**　[models.Transaction](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/models.py#L110) · [service.LedgerService](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L79) · [storage.TransactionRepository](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L134) · [service.update](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L115)
 
 **데모 실행**
 
@@ -251,11 +628,127 @@ python -c "from dataclasses import replace; from budget_app.models import Transa
 
 **개념**　원자적 교체는 완성된 새 파일을 대상 경로에 한 번에 반영하는 방식입니다. 동시 실행 잠금은 두 명령이 오래된 상태를 바탕으로 각자 덮어쓰는 일을 막습니다.
 
-**발표 답변**　“같은 데이터 폴더의 잠금을 먼저 잡고 ID가 있는지 확인합니다. 기존 파일을 읽으면서 대상 행을 제외해 같은 디렉터리의 임시 파일에 씁니다. 수정이면 새 값을 정렬 위치에 병합하고, 삭제면 제외한 결과를 그대로 씁니다. 새 파일을 닫고 fsync한 뒤 os.replace로 경로를 교체합니다.”
+**발표 답변**　“수정과 삭제는 데이터 폴더에 잠금을 건 뒤 거래 ID를 확인합니다. 두 작업의 차이는 기존 행을 제외한 자리에 수정본을 다시 넣는지입니다. 새 파일을 완성한 뒤에만 원본 경로를 교체합니다.”
+
+**명령이 세션에 진입하는 곳**　수정과 삭제 모두 같은 데이터 폴더의 세션에 들어갑니다. 이때 with 블록 안의 핸들러는 세션 준비가 끝난 뒤 실행됩니다. [budget_app/cli.py · execute · 298–302행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/cli.py#L298-L302)
+
+```python
+def execute(args: argparse.Namespace) -> int:
+    files = DataFiles(args.data_dir.resolve())
+    with files.session():
+        args.handler(LedgerService(files), args)
+    return 0
+```
+
+**데이터 폴더 잠금 획득**　세션은 잠금 파일을 열고 lock_file을 호출합니다. 다른 명령이 폴더를 사용하고 있으면 오류를 반환하므로 ID 조회 단계에 들어가지 않습니다. [budget_app/storage.py · DataFiles.session · 106–114행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L106-L114)
+
+```python
+def session(self) -> Iterator[None]:
+    self.directory.mkdir(parents=True, exist_ok=True)
+    with self.lock_path.open("a+b") as lock:
+        try:
+            lock_file(lock)
+        except OSError as error:
+            if error.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                raise
+            raise LedgerError("다른 명령이 이 데이터 폴더를 사용 중입니다.", "진행 중인 명령이 끝난 뒤 다시 실행하세요.") from None
+```
+
+**운영체제 잠금**　Windows에서는 파일의 첫 바이트를, 그 외 지원 환경에서는 파일을 배타적으로 잠급니다. 잠금 파일을 열어 둔 동안 다른 CLI의 동시 갱신을 막습니다. [budget_app/storage.py · lock_file · 65–74행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L65-L74)
+
+```python
+def lock_file(stream: BinaryIO) -> None:
+    stream.seek(0)
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+```
+
+**수정 대상 ID 확인**　수정에서는 가장 먼저 저장소의 get으로 기존 거래를 찾습니다. 그 다음 변경할 필드가 있는지 검사합니다. [budget_app/service.py · LedgerService.update · 115–118행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L115-L118)
+
+```python
+def update(self, transaction_id: str, changes: dict[str, str]) -> Transaction:
+    current = self.repository.get(transaction_id)
+    if not changes:
+        raise LedgerError("수정할 항목이 없습니다.", "update --help에서 변경할 옵션을 확인하세요.")
+```
+
+**삭제 대상 ID 확인**　삭제도 get이 성공해야 다음 줄의 rewrite가 실행됩니다. [budget_app/service.py · LedgerService.delete · 131–133행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L131-L133)
+
+```python
+def delete(self, transaction_id: str) -> None:
+    current = self.repository.get(transaction_id)
+    self.repository.rewrite(remove_id=current.id)
+```
+
+**실제 ID 비교와 실패 처리**　저장소는 거래를 한 줄씩 확인합니다. 일치한 거래를 즉시 반환하며 끝까지 찾지 못하면 조회 방법을 담은 오류를 발생시킵니다. [budget_app/storage.py · TransactionRepository.get · 147–152행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L147-L152)
+
+```python
+def get(self, transaction_id: str) -> Transaction:
+    with closing(self.iter_transactions()) as rows:
+        for transaction in rows:
+            if transaction.id == transaction_id:
+                return transaction
+    raise LedgerError(f"해당 ID의 거래가 없습니다 ({transaction_id!r}).", "list 또는 search로 거래 ID를 확인하세요.")
+```
+
+**수정본 구성**　replace로 검증된 변경본을 만들고 기존 ID를 제외 대상으로 지정합니다. 삭제에서는 위에서 본 것처럼 추가할 수정본을 넘기지 않습니다. [budget_app/service.py · LedgerService.update · 119–129행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L119-L129)
+
+```python
+updated = replace(
+    current,
+    date=valid_date(changes.get("date", current.date)),
+    type=valid_type(changes.get("type", current.type)),
+    category=require_category(changes.get("category", current.category), self.categories()),
+    amount=positive_int(changes["amount"], "금액") if "amount" in changes else current.amount,
+    memo=changes.get("memo", current.memo),
+    tags=split_tags(changes["tags"]) if "tags" in changes else current.tags,
+)
+self.repository.rewrite((updated,), remove_id=current.id)
+return updated
+```
+
+**임시 파일에 결과 기록**　기존 행 중 대상 ID만 제외합니다. 수정본이 있으면 최신순으로 병합하고 결과를 임시 경로에 씁니다. [budget_app/storage.py · TransactionRepository.rewrite · 154–158행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L154-L158)
+
+```python
+def rewrite(self, additions: Iterable[Transaction] = (), *, remove_id: str | None = None) -> None:
+    with atomic_path(self.path) as staged:
+        with closing(self.iter_transactions()) as existing:
+            retained = (transaction for transaction in existing if transaction.id != remove_id)
+            write_transactions(staged, newest_first(retained, additions))
+```
+
+**원본 교체와 정리**　임시 파일은 대상과 같은 폴더에 만듭니다. yield에서 위 쓰기 코드가 실행됩니다. 정상 복귀하면 fsync로 동기화한 뒤 os.replace로 교체합니다. 쓰기 중 예외가 나면 교체를 건너뛰고 finally에서 임시 경로를 정리합니다. [budget_app/storage.py · atomic_path · 25–34행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L25-L34)
+
+```python
+def atomic_path(target: Path) -> Iterator[Path]:
+    with NamedTemporaryFile(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent, delete=False) as temporary:
+        staged = Path(temporary.name)
+    try:
+        yield staged
+        with staged.open("r+b") as stream:
+            os.fsync(stream.fileno())
+        os.replace(staged, target)
+    finally:
+        staged.unlink(missing_ok=True)
+```
+
+**실패를 실제로 검사하는 방법**　교체 시점에 권한 오류를 일으킵니다. 명령이 실패하고 원본 바이트가 유지되며 임시 파일이 정리됐는지 따로 검증합니다. [tests/test_cli.py · LedgerCliTests.test_atomic_replace_failure_and_protected_export_path · 251–255행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/tests/test_cli.py#L251-L255)
+
+```python
+before = self.files.transactions.read_bytes()
+with patch("budget_app.storage.os.replace", side_effect=PermissionError("교체 실패")), redirect_stderr(StringIO()):
+    self.assertEqual(main(["--data-dir", str(self.data), "delete", "--id", item]), 1)
+self.assertEqual(self.files.transactions.read_bytes(), before)
+self.assertFalse(list(self.data.glob("*.tmp")))
+```
 
 **추가 질문 · 원자적 교체와 잠금이 둘 다 필요한 이유는요?** 교체는 완성된 파일을 한 번에 보이게 합니다. 잠금은 두 명령이 같은 옛 파일을 읽고 따로 결과를 만들어 나중 쓰기가 먼저 쓰기를 지워 버리는 상황을 막습니다. 교체 실패 시 원본 바이트가 같은지, 다른 명령이 잠금 중일 때 종료 코드 1인지 별도 테스트로 확인합니다. [저장소](../budget_app/storage.py) · [실패 주입 테스트](../tests/test_cli.py)
-
-**코드 근거**　[service.update](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L115) · [service.delete](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L131) · [storage.rewrite](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L154) · [storage.atomic_path](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L25) · [storage.session](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L106) · [테스트 L248](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L248) · [테스트 L259](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L259)
 
 **데모 실행**
 
@@ -274,9 +767,55 @@ python -m unittest discover -s tests -k file_lock -v
 
 **발표 답변**　“read_rows는 파일 한 줄을 JSON으로 해석해 yield합니다. 저장소는 Transaction을 하나씩 전달하고, list는 islice로 필요한 건수만 소비합니다. search는 각 거래에 조건을 적용해 일치할 때만 yield합니다. 정렬은 쓰기 시점에 유지하므로 첫 결과를 출력하기 위해 전체 파일을 메모리에 모을 필요가 없습니다.”
 
-**판별 실험**　정상 첫 행 다음에 손상된 JSON을 둔 임시 파일을 사용합니다. 한도 1이면 첫 거래를 정상 표시하고, 한도 2이면 둘째 행을 해석하면서 오류를 냅니다. 이는 화면에 표시할 개수뿐 아니라 읽기 범위까지 제한된다는 증거입니다. 검색 결과가 0건이면 끝까지 훑을 수 있어 메모리 절약과 검색 시간은 따로 평가합니다. [해당 테스트](../tests/test_cli.py)
+**한 줄씩 해석**　파일의 각 줄을 JSON 객체로 변환하고 decode한 결과를 yield합니다. 소비자가 다음 값을 요청할 때 실행을 이어갑니다. [budget_app/storage.py · read_rows · 37–46행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L37-L46)
 
-**코드 근거**　[storage.read_rows](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L37) · [storage.iter_transactions](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L138) · [cli.list_transactions](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/cli.py#L94) · [service.search](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L135) · [models.matches](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/models.py#L180) · [테스트 L75](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L75) · [테스트 L135](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L135)
+```python
+def read_rows(path: Path, decode: Callable[[dict[str, object]], T]) -> Iterator[T]:
+    with path.open(encoding="utf-8") as stream:
+        for line_number, line in enumerate(stream, start=1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError("JSON 객체가 필요합니다.")
+                yield decode(row)
+```
+
+**목록에서 조기 중단**　islice가 최대 N건만 요청합니다. 마지막 줄에 도달하기 전에 끝나도 closing이 제너레이터를 닫습니다. [budget_app/cli.py · list_transactions · 94–97행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/cli.py#L94-L97)
+
+```python
+def list_transactions(service: LedgerService, args: argparse.Namespace) -> None:
+    limit = positive_int(args.limit, "조회 건수")
+    with closing(service.repository.iter_transactions()) as rows:
+        print_transactions(islice(rows, min(limit, sys.maxsize)), service.categories())
+```
+
+**검색에서 선별 전달**　검색은 일치한 거래만 전달합니다. 결과가 없으면 마지막 행까지 검사할 수 있어 메모리 절약과 검색 시간은 따로 평가합니다. [budget_app/service.py · LedgerService.search · 135–140행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L135-L140)
+
+```python
+def search(self, criteria: TransactionFilter) -> Iterator[Transaction]:
+    """최신순 일치 거래를 전달한다. 저장 레코드가 손상되면 LedgerError가 발생한다."""
+    with closing(self.repository.iter_transactions()) as transactions:
+        for transaction in transactions:
+            if criteria.matches(transaction):
+                yield transaction
+```
+
+**두 번째 행을 읽었는지 검사**　정상 첫 행 뒤에 손상된 행을 둡니다. 한도를 1에서 2로 바꿨을 때만 오류가 발생하면 첫 조회가 두 번째 행을 해석하지 않았음을 확인할 수 있습니다. [tests/test_cli.py · LedgerCliTests.test_list_limit_stops_before_decoding_next_record · 75–82행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/tests/test_cli.py#L75-L82)
+
+```python
+def test_list_limit_stops_before_decoding_next_record(self) -> None:
+    self.register("food")
+    first = self.add("2024-01-15")
+    with self.files.transactions.open("a", encoding="utf-8") as stream:
+        stream.write("invalid JSON\n")
+    self.assertIn(first, self.run_cli("list", "--limit", "1").stdout)
+    error = self.run_cli("list", "--limit", "2", code=1)
+    self.assertIn("transactions.jsonl 2행", error.stderr)
+```
+
+**판별 실험**　정상 첫 행 다음에 손상된 JSON을 둔 임시 파일을 사용합니다. 한도 1이면 첫 거래를 정상 표시하고, 한도 2이면 둘째 행을 해석하면서 오류를 냅니다. 이는 화면에 표시할 개수뿐 아니라 읽기 범위까지 제한된다는 증거입니다. 검색 결과가 0건이면 끝까지 훑을 수 있어 메모리 절약과 검색 시간은 따로 평가합니다. [해당 테스트](../tests/test_cli.py)
 
 **데모 실행**
 
@@ -293,9 +832,66 @@ python -m unittest discover -s tests -k search_combines -v
 
 **발표 답변**　“handle_errors는 사용자 메시지와 종료 코드, log_execution은 명령 시작·완료·실패 로그, measure_time은 경과 시간을 담당합니다. 예외 처리는 인자 해석까지 감싸고, 로그와 시간 측정은 해석된 명령의 실행을 감쌉니다. 명령을 추가해도 공통 실행 경로를 지나므로 같은 진단 규칙이 적용됩니다.”
 
-**실패 순서를 설명하는 시연**　`python @ledger --debug list --limit 0`을 실행합니다. 시작 로그 후 조회 한도 검증에서 예외가 발생합니다. 안쪽 시간 데코레이터의 finally가 elapsed_ms를 남기고 바깥 실행 로그가 failed를 남긴 뒤, 진입점이 이유·힌트와 코드 1을 전달합니다. 시간은 perf_counter로 측정합니다. [데코레이터](../budget_app/diagnostics.py) · [적용 위치](../budget_app/cli.py)
+**예외 처리의 범위**　main에 예외 처리를 적용해 명령 옵션 해석 중의 오류도 처리합니다. [budget_app/cli.py · main · 305–309행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/cli.py#L305-L309)
 
-**코드 근거**　[cli.main](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/cli.py#L306) · [cli.execute](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/cli.py#L298) · [diagnostics.log_execution](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/diagnostics.py#L12) · [diagnostics.measure_time](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/diagnostics.py#L28) · [cli.handle_errors](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/cli.py#L30) · [테스트 L94](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L94)
+```python
+@handle_errors
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if not args.debug:
+        return execute(args)
+```
+
+**실행 로그와 시간 측정의 범위**　명령을 실행할 때 바깥쪽 로그 함수가 먼저 시작하고 그 안에서 시간 측정이 시작됩니다. 잠금과 실제 명령 처리도 측정에 포함됩니다. [budget_app/cli.py · execute · 296–302행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/cli.py#L296-L302)
+
+```python
+@log_execution
+@measure_time
+def execute(args: argparse.Namespace) -> int:
+    files = DataFiles(args.data_dir.resolve())
+    with files.session():
+        args.handler(LedgerService(files), args)
+    return 0
+```
+
+**실패해도 경과 시간 기록**　안쪽 데코레이터의 finally가 정상 반환과 예외 양쪽에서 실행됩니다. 시작 시각과의 차이를 밀리초로 바꿉니다. [budget_app/diagnostics.py · measure_time · 28–37행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/diagnostics.py#L28-L37)
+
+```python
+def measure_time(function: Command) -> Command:
+    @wraps(function)
+    def wrapped(args: argparse.Namespace) -> int:
+        start = perf_counter()
+        try:
+            return function(args)
+        finally:
+            logger.debug("timing command=%s elapsed_ms=%.3f", args.handler.__name__, (perf_counter() - start) * 1000)
+
+    return wrapped
+```
+
+**실패를 기록하고 다시 전달**　바깥쪽 데코레이터가 예외 종류와 원인을 기록합니다. raise로 같은 예외를 다시 전달하므로 사용자 오류 처리도 이어집니다. [budget_app/diagnostics.py · log_execution · 15–23행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/diagnostics.py#L15-L23)
+
+```python
+name = args.handler.__name__
+logger.debug("start command=%s", name)
+try:
+    result = function(args)
+except (Exception, KeyboardInterrupt) as error:
+    logger.debug("failed command=%s error=%s reason=%r", name, type(error).__name__, str(error))
+    raise
+logger.debug("complete command=%s code=%d", name, result)
+return result
+```
+
+**최종 오류 표시**　이 단계에서 이유와 해결 방법을 출력합니다. 명령마다 로그와 사용자 안내를 반복해서 작성할 필요가 없습니다. [budget_app/cli.py · handle_errors · 47–49행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/cli.py#L47-L49)
+
+```python
+print(f"[오류] {printable(reason)}", file=sys.stderr)
+print(f"[힌트] {printable(hint)}", file=sys.stderr)
+return exit_code
+```
+
+**실패 순서를 설명하는 시연**　`python @ledger --debug list --limit 0`을 실행합니다. 시작 로그 후 조회 한도 검증에서 예외가 발생합니다. 안쪽 시간 데코레이터의 finally가 elapsed_ms를 남기고 바깥 실행 로그가 failed를 남긴 뒤, 진입점이 이유·힌트와 코드 1을 전달합니다. 시간은 perf_counter로 측정합니다. [데코레이터](../budget_app/diagnostics.py) · [적용 위치](../budget_app/cli.py)
 
 **데모 실행**
 
@@ -312,9 +908,55 @@ $LASTEXITCODE
 
 **발표 답변**　“LedgerService.search의 반환형 Iterator[Transaction]을 보면 호출자가 거래를 순회해서 사용한다는 계약을 읽을 수 있습니다. TransactionDetails의 amount는 int, tags는 tuple[str, ...]입니다. CSV에서 읽은 문자열 금액은 positive_int를 거친 뒤 모델에 넣으므로 월별 합계에서 정수 덧셈을 사용할 수 있습니다.”
 
-**추가 질문 · amount: int를 붙이면 음수도 막히나요?** 음수 역시 정수입니다. 타입 힌트는 표현 가능한 자료형을 전달하고 양수 조건은 실행 중에 검증합니다. 문자열 ‘15000’은 정수로 변환되고 ‘0’은 오류가 됩니다. 잘못된 금액을 넣은 CLI 테스트에서 오류 코드와 기존 데이터 보존을 확인합니다. 이 테스트가 확인하는 대상은 런타임 검증입니다. [모델과 검증 함수](../budget_app/models.py) · [검색 반환형](../budget_app/service.py)
+**모델의 자료형 계약**　금액은 정수이고 태그는 문자열 튜플입니다. 이 선언을 보면 CSV 셀에서 받은 문자열을 어디서 변환해야 하는지 알 수 있습니다. [budget_app/models.py · TransactionDetails · 84–90행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/models.py#L84-L90)
 
-**코드 근거**　[models.TransactionDetails](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/models.py#L85) · [models.positive_int](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/models.py#L38) · [service.csv_transactions](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L54) · [service.search](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L135) · [테스트 L121](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L121)
+```python
+@dataclass(frozen=True)
+class TransactionDetails:
+    type: TransactionType
+    amount: int
+    category: str
+    memo: str = ""
+    tags: tuple[str, ...] = ()
+```
+
+**문자열을 모델로 변환**　CSV의 금액을 positive_int에 넘기고 태그를 분리한 다음 거래를 생성합니다. [budget_app/service.py · csv_transactions · 67–72행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L67-L72)
+
+```python
+details = TransactionDetails(
+    valid_type(row["type"]), positive_int(row["amount"], "금액"),
+    require_category(row["category"], categories), row.get("memo") or "",
+    split_tags(row.get("tags") or ""),
+)
+yield Transaction.create(valid_date(row["date"]), details)
+```
+
+**실행 중 값의 범위 검사**　정수로 변환할 수 있어도 값이 0이면 반환하지 않습니다. 양수 조건은 이 검증 함수가 보장합니다. [budget_app/models.py · positive_int · 38–46행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/models.py#L38-L46)
+
+```python
+def positive_int(value: str, field: str) -> int:
+    try:
+        if re.fullmatch(r"[0-9]+", value.strip()):
+            number = int(value)
+            if number > 0:
+                return number
+    except ValueError:
+        pass
+    raise LedgerError(f"{field} 값이 올바르지 않습니다 ({value!r}).", "0보다 큰 정수를 입력하세요. 예: 15000")
+```
+
+**반환형을 이용하는 방법**　Iterator[Transaction]은 한 번에 거래 하나씩 받는다는 계약입니다. 호출자는 반복문에서 각 거래의 amount를 정수로 사용할 수 있습니다. [budget_app/service.py · LedgerService.search · 135–140행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L135-L140)
+
+```python
+def search(self, criteria: TransactionFilter) -> Iterator[Transaction]:
+    """최신순 일치 거래를 전달한다. 저장 레코드가 손상되면 LedgerError가 발생한다."""
+    with closing(self.repository.iter_transactions()) as transactions:
+        for transaction in transactions:
+            if criteria.matches(transaction):
+                yield transaction
+```
+
+**추가 질문 · amount: int를 붙이면 음수도 막히나요?** 음수 역시 정수입니다. 타입 힌트는 표현 가능한 자료형을 전달하고 양수 조건은 실행 중에 검증합니다. 문자열 ‘15000’은 정수로 변환되고 ‘0’은 오류가 됩니다. 잘못된 금액을 넣은 CLI 테스트에서 오류 코드와 기존 데이터 보존을 확인합니다. 이 테스트가 확인하는 대상은 런타임 검증입니다. [모델과 검증 함수](../budget_app/models.py) · [검색 반환형](../budget_app/service.py)
 
 **데모 실행**
 
@@ -333,6 +975,35 @@ python -m unittest discover -s tests -k validation_and_interrupted -v
 
 **발표 답변**　“두 형식 모두 순차적으로 읽을 수 있습니다. 내부 거래에는 문자열 배열인 태그와 정수 금액이 있고 반복 규칙에는 중첩된 details가 있습니다. JSONL은 이 구조를 객체 한 줄로 보존해 저장 모델과 읽기 코드를 단순하게 합니다. CSV는 열 구성이 일정해 표 도구와 거래를 교환하기 편합니다.”
 
+**JSONL 한 줄 저장**　객체마다 JSON으로 직렬화하고 줄바꿈을 붙입니다. 한 줄 안에서 숫자와 태그 배열의 구조가 보존됩니다. [budget_app/storage.py · write_rows · 54–57행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L54-L57)
+
+```python
+def write_rows(path: Path, rows: Iterable[dict[str, object]]) -> None:
+    with path.open("w", encoding="utf-8", newline="\n") as stream:
+        for row in rows:
+            stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+```
+
+**CSV 한 행 저장**　CSV에서는 헤더를 한 번만 기록하고 태그 목록을 문자열로 합칩니다. 표 도구로 열을 확인하기 편하지만 읽을 때 자료형을 복원해야 합니다. [budget_app/service.py · LedgerService.export_csv · 184–190행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L184-L190)
+
+```python
+with staged.open("w", encoding="utf-8", newline="") as stream:
+    writer = csv.writer(stream)
+    # UTF-8 출력의 첫 행에는 고정된 교환 스키마 순서로 헤더를 쓴다.
+    writer.writerow(CSV_COLUMNS)
+    with closing(self.search(TransactionFilter(window=window))) as rows:
+        for row in rows:
+            writer.writerow((row.date, row.type, row.category, row.amount, row.memo, ",".join(row.tags)))
+```
+
+**태그 복원**　셀 내부의 쉼표로 태그를 분리하고 공백과 중복을 정리합니다. 내부 모델의 튜플로 되돌리는 단계입니다. [budget_app/models.py · split_tags · 65–67행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/models.py#L65-L67)
+
+```python
+def split_tags(value: str) -> tuple[str, ...]:
+    tags = (tag.strip() for tag in value.split(","))
+    return tuple(dict.fromkeys(tag for tag in tags if tag))
+```
+
 | 판단 기준 | JSONL 영구 저장 | CSV 교환 |
 | --- | --- | --- |
 | 태그 표현 | JSON 배열에 각 이름을 저장 | 따옴표로 감싼 셀을 읽고 내부 쉼표로 태그 분리 |
@@ -340,8 +1011,6 @@ python -m unittest discover -s tests -k validation_and_interrupted -v
 | 공간과 이동 | 행마다 필드명이 반복되며 내부 ID와 등록 시각도 저장 | 헤더가 한 번만 나오고 교환할 열만 포함 |
 
 **수치 해석**　10만 건 샘플에서 CSV는 3,000,027바이트, JSONL은 19,700,000바이트였습니다. CSV가 담은 네 필수 열과 내부 JSONL의 필드 집합이 달라 이 차이에는 ID·시각 등 추가 데이터 비용도 포함됩니다. [CSV 스키마와 저장 구조](../README.md#저장-파일과-csv)
-
-**코드 근거**　[storage.read_rows](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L37) · [storage.write_rows](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L54) · [service.csv_transactions](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L54) · [service.export_csv](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L177)
 
 **데모 실행**
 
@@ -360,11 +1029,77 @@ Get-Content -Encoding UTF8 (Join-Path $demo 'transactions.jsonl') | Select-Strin
 
 **발표 답변**　“Windows에서 날짜가 섞인 10만 건을 빈 저장소로 가져오는 데 7.483초, 일치가 없는 검색에 0.734초, 월별 요약에 0.777초가 걸렸습니다. 가져오기는 1,024건씩 정렬한 98개 임시 파일을 7개로 병합한 뒤 최종 파일을 씁니다. 행을 여러 번 해석하고 직렬화하면서 디스크 쓰기가 늘어납니다.”
 
+**측정 범위**　각 명령을 별도 프로세스로 실행하고 소요 시간을 기록합니다. 파이썬 시작과 출력 수집 시간이 포함되므로 측정값만으로 CPU와 디스크의 기여율을 확정할 수는 없습니다. [tools/benchmark.py · main.run · 24–31행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/tools/benchmark.py#L24-L31)
+
+```python
+def run(*args: str, data: str = "") -> str:
+    start = perf_counter()
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8", "-m", "budget_app", "--data-dir", str(store), *args],
+        cwd=root, input=data, encoding="utf-8", capture_output=True, check=True,
+    )
+    print(f"{args[0]} {perf_counter() - start:.3f} s")
+    return result.stdout
+```
+
+**묶음 크기와 병합 폭**　한 번에 정렬할 거래는 1,024개이고 한 그룹에서 병합할 임시 파일은 최대 16개입니다. [budget_app/storage.py · 20–21행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L20-L21)
+
+```python
+SORT_CHUNK = 1024
+MERGE_FAN_IN = 16
+```
+
+**첫 번째 쓰기**　10만 건을 1,024건씩 꺼내 정렬하면 마지막 묶음을 포함해 임시 파일 98개가 생깁니다. [budget_app/storage.py · TransactionRepository.merge_batch · 166–172행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L166-L172)
+
+```python
+while chunk := list(islice(transactions, SORT_CHUNK)):
+    run = Path(directory) / f"{sequence}.jsonl"
+    chunk.sort(key=lambda transaction: transaction.order_key, reverse=True)
+    write_transactions(run, chunk)
+    runs.append(run)
+    sequence += 1
+    count += len(chunk)
+```
+
+**다시 읽고 쓰는 비용**　98개를 최대 16개씩 묶으면 7개 그룹이 됩니다. 각 그룹에서 JSON을 다시 해석하고 병합 결과를 쓰므로 CPU 작업과 디스크 입출력이 반복됩니다. [budget_app/storage.py · TransactionRepository.merge_batch · 173–182행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L173-L182)
+
+```python
+while len(runs) > MERGE_FAN_IN:
+    merged_runs = []
+    for offset in range(0, len(runs), MERGE_FAN_IN):
+        group = runs[offset:offset + MERGE_FAN_IN]
+        combined = Path(directory) / f"{sequence}.jsonl"
+        with ExitStack() as stack:
+            streams = [stack.enter_context(closing(read_rows(run, Transaction.from_row))) for run in group]
+            write_transactions(combined, newest_first(*streams))
+        for run in group:
+            run.unlink()
+```
+
+**최종 반영**　남은 7개 흐름을 병합해 기존 거래 파일에 반영합니다. 새 파일을 완성하기까지 임시 공간도 필요합니다. [budget_app/storage.py · TransactionRepository.merge_batch · 186–190행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L186-L190)
+
+```python
+if runs:
+    with ExitStack() as stack:
+        streams = [stack.enter_context(closing(read_rows(run, Transaction.from_row))) for run in runs]
+        self.rewrite(newest_first(*streams))
+return count
+```
+
+**조회 개선 후보의 근거**　현재 검색은 조건을 확인하면서 끝까지 순회합니다. 날짜 순서를 이용한 조기 종료와 월별 인덱스를 검토할 지점입니다. [budget_app/service.py · LedgerService.search · 135–140행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L135-L140)
+
+```python
+def search(self, criteria: TransactionFilter) -> Iterator[Transaction]:
+    """최신순 일치 거래를 전달한다. 저장 레코드가 손상되면 LedgerError가 발생한다."""
+    with closing(self.repository.iter_transactions()) as transactions:
+        for transaction in transactions:
+            if criteria.matches(transaction):
+                yield transaction
+```
+
 **개선안을 선택하는 기준**　월 검색이 빈번하면 내림차순 날짜 경계에서 조기 종료하고 월 첫 행의 바이트 위치를 인덱싱합니다. 파일 교체 뒤 낡은 위치를 쓰지 않도록 인덱스 세대를 함께 확인해야 합니다. 단건 수정이 잦다면 월별 분할로 재작성량을 줄일 수 있지만 월을 넘기는 날짜 변경에는 두 파일을 함께 복구하는 절차가 필요합니다. CPU와 디스크 중 어느 쪽이 병목인지 추가 측정한 뒤 병렬 정렬이나 임시 런 압축을 시험합니다.
 
 **재현과 판정**　`python tools/benchmark.py`를 실행하면 임시 데이터 생성, 실제 CLI 호출과 파일 크기 측정을 반복할 수 있습니다. 개선 전후에는 같은 입력에서 결과 순서·건수, 경과 시간, 임시 공간을 비교합니다. 위 시간은 프로세스 시작 비용을 포함한 한 환경의 관찰값입니다. [벤치마크](../tools/benchmark.py)
-
-**코드 근거**　[benchmark.main](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tools/benchmark.py#L11) · [storage.merge_batch](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L160) · [storage.rewrite](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L154) · [service.search](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L135) · [service.summary](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L142)
 
 **데모 실행**
 
@@ -380,11 +1115,59 @@ python tools/benchmark.py
 
 **발표 답변**　“현재 정책은 한 배치 전체 성공입니다. 2행의 1,000원은 정상이고 3행이 0원이면 3행의 위치·이유·힌트를 표시하고 종료 코드 1을 반환합니다. 앞의 행을 임시 런에 써 두었더라도 원본 거래 파일 교체는 마지막에만 하므로 이번 배치에서 반영된 거래는 0건입니다.”
 
+**잘못된 행 보고**　금액 0을 만난 행은 검증을 통과하지 못합니다. LedgerError에 CSV 줄 번호와 힌트를 담아 돌려줍니다. 여러 줄을 인용한 셀에서는 읽기를 마친 물리적 줄 번호가 표시됩니다. [budget_app/service.py · csv_transactions · 67–76행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L67-L76)
+
+```python
+        details = TransactionDetails(
+            valid_type(row["type"]), positive_int(row["amount"], "금액"),
+            require_category(row["category"], categories), row.get("memo") or "",
+            split_tags(row.get("tags") or ""),
+        )
+        yield Transaction.create(valid_date(row["date"]), details)
+except LedgerError as error:
+    raise LedgerError(f"CSV {reader.reader.line_num or 1}행. {error}", error.hint) from None
+except csv.Error as error:
+    raise LedgerError(f"CSV {reader.reader.line_num or 1}행을 해석할 수 없습니다 ({error}).", "올바른 UTF-8 CSV인지 확인하고 셀의 큰따옴표를 짝지으세요.") from None
+```
+
+**정상 행을 임시로만 보관**　검증을 마친 묶음도 우선 임시 폴더에 저장합니다. 다음 묶음을 읽다가 오류가 발생하면 이 범위를 빠져나오며 임시 폴더가 정리됩니다. [budget_app/storage.py · TransactionRepository.merge_batch · 160–169행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L160-L169)
+
+```python
+def merge_batch(self, transactions: Iterator[Transaction]) -> int:
+    """잘못된 행이 하나라도 있으면 저장 파일을 교체하지 않는다."""
+    with TemporaryDirectory(prefix=".import-", dir=self.path.parent) as directory:
+        sequence = 0
+        count = 0
+        runs: list[Path] = []
+        while chunk := list(islice(transactions, SORT_CHUNK)):
+            run = Path(directory) / f"{sequence}.jsonl"
+            chunk.sort(key=lambda transaction: transaction.order_key, reverse=True)
+            write_transactions(run, chunk)
+```
+
+**전체 배치의 반영 시점**　입력 검증과 중간 병합이 모두 끝난 뒤에만 rewrite를 호출합니다. 잘못된 행으로 예외가 발생한 실행은 이 지점까지 오지 않습니다. [budget_app/storage.py · TransactionRepository.merge_batch · 186–190행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L186-L190)
+
+```python
+if runs:
+    with ExitStack() as stack:
+        streams = [stack.enter_context(closing(read_rows(run, Transaction.from_row))) for run in runs]
+        self.rewrite(newest_first(*streams))
+return count
+```
+
+**부분 반영 여부 확인**　묶음 크기를 1로 바꿔 정상 행 하나가 먼저 임시 저장되는 조건을 만듭니다. 오류 위치, 원본 바이트, 임시 폴더 정리를 모두 확인합니다. [tests/test_cli.py · LedgerCliTests.test_bad_csv_rolls_back_even_after_staging_valid_records · 225–229행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/tests/test_cli.py#L225-L229)
+
+```python
+with patch("budget_app.storage.SORT_CHUNK", 1), redirect_stderr(stderr):
+    self.assertEqual(main(["--data-dir", str(self.data), "import", "--from", str(source)]), 1)
+self.assertIn("CSV 3행", stderr.getvalue())
+self.assertEqual(self.files.transactions.read_bytes(), before)
+self.assertFalse(list(self.data.glob(".import-*")))
+```
+
 **어떻게 신뢰를 확인하나요?** README 시연은 가져오기 전후의 원본 SHA 해시를 비교합니다. 자동 테스트는 임시 정렬 묶음 크기를 1로 줄여 정상 행을 이미 임시 파일에 쓴 상황까지 재현합니다. 사용자는 오류를 고치고 배치 전체를 다시 시도할 수 있습니다. 성공한 CSV를 다시 가져오면 새 ID가 발급된다는 정책은 별도로 안내합니다.
 
 **부분 성공을 요구한다면?** 확장안은 명시적 선택 시 유효 행만 모으고 제외된 행 번호·사유·반영 건수를 함께 보고하는 방식입니다. 재시도할 때 성공 행이 중복되는 문제까지 고려해야 합니다. 현재 동작은 첫 오류 보고와 전체 취소입니다. [오류 CSV 시연](../README.md#평가-시연) · [가져오기 구현](../budget_app/service.py)
-
-**코드 근거**　[service.csv_transactions](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L54) · [service.import_csv](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L171) · [storage.merge_batch](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L160) · [storage.atomic_path](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L25) · [테스트 L218](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L218)
 
 **데모 실행**
 
@@ -408,7 +1191,30 @@ $before -eq (Get-FileHash $file).Hash
 
 **발표 답변**　UTC 시각을 파일명에 넣고 네 JSONL을 ZIP에 저장합니다. 잠금 안에서 파일을 읽으므로 다른 CLI가 중간에 내용을 바꾸지 못합니다.
 
-**코드 근거**　[service.backup](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L194) · [storage.session](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L106) · [테스트 L264](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L264)
+**백업 중 잠금**　백업도 공통 세션 안에서 실행하므로 파일 네 개를 읽는 동안 같은 폴더의 다른 CLI 쓰기를 막습니다. [budget_app/cli.py · execute · 298–302행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/cli.py#L298-L302)
+
+```python
+def execute(args: argparse.Namespace) -> int:
+    files = DataFiles(args.data_dir.resolve())
+    with files.session():
+        args.handler(LedgerService(files), args)
+    return 0
+```
+
+**백업 파일 생성**　UTC 시각으로 이름을 만들고 네 파일을 압축합니다. ZIP 작성이 완료된 뒤에만 최종 경로에 반영합니다. [budget_app/service.py · LedgerService.backup · 194–203행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L194-L203)
+
+```python
+def backup(self) -> Path:
+    folder = self.files.directory / "backups"
+    folder.mkdir(exist_ok=True)
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+    path = folder / f"ledger_{timestamp}.zip"
+    with atomic_path(path) as staged:
+        with ZipFile(staged, "w", compression=ZIP_DEFLATED) as archive:
+            for source in self.files.records:
+                archive.write(source, arcname=source.name)
+    return path
+```
 
 **데모 실행**
 
@@ -429,7 +1235,31 @@ python -m budget_app --data-dir $copy budget get --month 2024-01
 
 **발표 답변**　규칙 ID와 월로 거래 ID를 계산합니다. 거래가 이미 있으면 건너뛰고 없는 날짜는 말일로 보정합니다.
 
-**코드 근거**　[service.apply_rules](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/service.py#L223) · [테스트 L264](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L264)
+**월별 고유 ID 계산**　달력에서 말일을 얻고 규칙 ID와 대상 월을 조합합니다. 같은 입력에는 같은 UUID가 만들어집니다. [budget_app/service.py · LedgerService.apply_rules · 224–230행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L224-L230)
+
+```python
+month = valid_month(month)
+year, month_number = map(int, month.split("-"))
+last_day = calendar.monthrange(year, month_number)[1]
+candidates = {
+    f"TX-{uuid5(NAMESPACE_URL, f'budget_app:{rule.id}:{month}').hex}": rule
+    for rule in self.rules()
+}
+```
+
+**중복 방지와 말일 보정**　기존 거래의 ID를 조회해 이미 생성된 거래를 건너뜁니다. 31일 규칙을 윤년 2월에 적용하면 두 값 중 작은 29일을 사용합니다. [budget_app/service.py · LedgerService.apply_rules · 233–241행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L233-L241)
+
+```python
+with closing(self.repository.iter_transactions()) as rows:
+    existing = {row.id for row in rows if row.id in candidates}
+categories = self.categories()
+pending = []
+for transaction_id, rule in candidates.items():
+    if transaction_id not in existing:
+        require_category(rule.details.category, categories)
+        date_value = f"{month}-{min(last_day, rule.day):02}"
+        pending.append(Transaction.create(date_value, rule.details, transaction_id))
+```
 
 **데모 실행**
 
@@ -445,7 +1275,33 @@ python -m unittest discover -s tests -k recurring_last_day -v
 
 **발표 답변**　동아시아 문자 폭을 계산해 열의 여백을 맞추고 금액을 오른쪽 정렬합니다.
 
-**코드 근거**　[formatting.display_width](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/formatting.py#L13) · [formatting.align](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/formatting.py#L21) · [formatting.print_transactions](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/formatting.py#L26)
+**표시 폭 계산**　한글처럼 폭이 넓은 문자는 두 칸으로 세고 결합 부호 중 Mn과 Me는 폭을 더하지 않습니다. [budget_app/formatting.py · display_width · 13–18행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/formatting.py#L13-L18)
+
+```python
+def display_width(text: str) -> int:
+    width = 0
+    for character in text:
+        if category(character) not in {"Mn", "Me"}:
+            width += 2 if east_asian_width(character) in {"F", "W"} else 1
+    return width
+```
+
+**공백 위치 결정**　목표 폭과 실제 폭의 차이만큼 공백을 만듭니다. 오른쪽 정렬이면 숫자 앞에 붙입니다. [budget_app/formatting.py · align · 21–23행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/formatting.py#L21-L23)
+
+```python
+def align(text: str, width: int, *, right: bool = False) -> str:
+    padding = " " * max(0, width - display_width(text))
+    return padding + text if right else text + padding
+```
+
+**금액 열에 적용**　금액에만 right=True를 지정해 자릿수가 달라도 마지막 숫자가 같은 위치에 오게 합니다. [budget_app/formatting.py · print_transactions · 29–32행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/formatting.py#L29-L32)
+
+```python
+def format_row(transaction_id: str, date: str, kind: str, name: str, amount: str, memo: str, tags: str) -> str:
+    cells = (align(transaction_id, 35), align(date, 10), align(kind, 7), align(name, category_width),
+             align(amount, 13, right=True), memo, tags)
+    return " | ".join(cells)
+```
 
 **데모 실행**
 
@@ -461,7 +1317,30 @@ python @ledger list --limit 3
 
 **발표 답변**　삭제 중 os.replace가 실패하도록 설정하고 원본 바이트와 임시 파일 정리 여부를 비교합니다.
 
-**코드 근거**　[storage.atomic_path](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L25) · [storage.rewrite](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/storage.py#L154) · [테스트 L248](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L248)
+**실제 교체 지점**　임시 경로에 결과를 완성한 뒤 os.replace가 원본 경로를 교체합니다. 교체가 실패해도 finally가 실행됩니다. [budget_app/storage.py · atomic_path · 25–34행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L25-L34)
+
+```python
+def atomic_path(target: Path) -> Iterator[Path]:
+    with NamedTemporaryFile(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent, delete=False) as temporary:
+        staged = Path(temporary.name)
+    try:
+        yield staged
+        with staged.open("r+b") as stream:
+            os.fsync(stream.fileno())
+        os.replace(staged, target)
+    finally:
+        staged.unlink(missing_ok=True)
+```
+
+**실패 주입과 검증**　테스트가 os.replace에 권한 오류를 발생시키고 종료 코드, 원본 바이트, 임시 파일 유무를 각각 확인합니다. [tests/test_cli.py · LedgerCliTests.test_atomic_replace_failure_and_protected_export_path · 251–255행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/tests/test_cli.py#L251-L255)
+
+```python
+before = self.files.transactions.read_bytes()
+with patch("budget_app.storage.os.replace", side_effect=PermissionError("교체 실패")), redirect_stderr(StringIO()):
+    self.assertEqual(main(["--data-dir", str(self.data), "delete", "--id", item]), 1)
+self.assertEqual(self.files.transactions.read_bytes(), before)
+self.assertFalse(list(self.data.glob("*.tmp")))
+```
 
 **데모 실행**
 
