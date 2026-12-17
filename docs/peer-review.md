@@ -109,8 +109,11 @@ Python 객체 비교나 파일 검증은 실행한 코드와 결과를 표시합
 | --- | --- |
 | [`__main__.py`](../budget_app/__main__.py), [`cli.py`](../budget_app/cli.py) | 인자를 읽고 상호작용을 처리합니다. `main()`의 반환값을 `SystemExit`에 전달합니다. |
 | [`models.py`](../budget_app/models.py) | `Transaction`, `TransactionDetails`, 공통 검증, 검색 조건을 정의합니다. |
-| [`service.py`](../budget_app/service.py) | 거래 갱신, 사용 중인 카테고리 삭제 제한, 예산 계산, CSV 처리처럼 업무 규칙을 적용합니다. |
-| [`storage.py`](../budget_app/storage.py) | JSONL 읽기·쓰기, 정렬된 병합, 임시 파일 교체와 폴더별 잠금을 담당합니다. |
+| [`service.py`](../budget_app/service.py) | 거래 갱신, 사용 중인 카테고리 삭제 제한, 예산 계산, 반복 거래 적용처럼 업무 규칙을 적용합니다. |
+| [`csv_io.py`](../budget_app/csv_io.py) | CSV 헤더·인코딩·행 번호 처리, 거래 변환과 출력 |
+| [`backup.py`](../budget_app/backup.py) | ZIP 백업 생성 및 내보내기 대상 보호 |
+| [`storage.py`](../budget_app/storage.py) | 거래·카테고리·예산·반복 규칙 저장소, 정렬된 병합, 임시 파일 교체와 폴더별 잠금을 담당합니다. |
+| [`diagnostics.py`](../budget_app/diagnostics.py) | 명령 실행 로그와 경과 시간을 기록합니다. |
 | [`formatting.py`](../budget_app/formatting.py) | 거래를 표 한 행으로 출력합니다. 숫자를 오른쪽 정렬하고 한글의 표시 폭을 계산합니다. |
 
 `add`는 입력을 `TransactionDetails`로 묶어 `LedgerService.add()`에 전달합니다. 서비스가 등록 카테고리를 확인한 뒤 `Transaction.create()`로 ID와 UTC 등록 시각을 붙이고, 저장소가 파일에 반영합니다. `@dataclass(frozen=True)`인 거래는 필드에 다시 대입할 수 없습니다. `update`는 `dataclasses.replace()`로 변경된 거래를 만들며, 같은 ID를 유지해 기존 거래를 계속 식별할 수 있습니다.
@@ -123,13 +126,15 @@ tags: tuple[str, ...] = ()
 
 `Literal`은 지원하는 거래 타입 두 가지를, `int`는 금액을 정수로 표현한다는 계약을 알려줍니다. CLI와 CSV에서 들어오는 값은 문자열이므로 실행 중에는 `valid_type()`과 `positive_int()`가 실제 값을 검증합니다. 예를 들어 `0`은 정수로 변환되지만 양수 조건에 실패합니다. [모델의 공통 검증 함수](../budget_app/models.py)를 참고하세요.
 
+**공통 처리와 책임 경계**　[거래 모델](../budget_app/models.py#L103-L143)은 CLI와 CSV가 공유하는 `from_input()`으로 입력을 정리하고, 직접 생성한 거래에도 `__post_init__()` 검증을 적용합니다. [월별 보고서](../budget_app/service.py#L27-L47)는 사용률과 초과액을 계산하고 CLI는 표시만 맡습니다. [서비스](../budget_app/service.py#L50-L57)는 거래·카테고리·예산·반복 규칙을 각각 담당하는 네 저장소에 읽기와 쓰기를 맡깁니다.
+
 ### JSONL 스트리밍과 최신순 조회
 
 거래, 카테고리, 예산, 반복 규칙은 UTF-8 JSONL 파일 4개에 보관합니다. JSONL은 줄마다 독립된 JSON 객체가 있어서 파일 전체를 해석하지 않고 거래 한 건씩 꺼낼 수 있습니다. `iter_transactions()`를 호출하면 제너레이터가 생기며, 호출자가 다음 항목을 요청할 때 한 줄을 읽고 `yield`에서 일시 정지합니다.
 
 ```python
-with closing(service.repository.iter_transactions()) as rows:
-    print_transactions(islice(rows, min(limit, sys.maxsize)), service.categories())
+with closing(service.latest(limit)) as rows:
+    print_transactions(rows, service.categories())
 ```
 
 `list`는 `islice`로 앞의 N건만 읽습니다. `closing`은 마지막 줄까지 소비하지 않더라도 파일 핸들이 닫히도록 제너레이터를 정리합니다. `search`는 `TransactionFilter.matches()`에 통과한 거래만 전달합니다. 기간 경계는 날짜를 포함하고, 메모는 부분 일치, 태그는 개별 태그 전체가 일치해야 합니다. 메모와 태그 비교에는 `casefold()`를 사용합니다.
@@ -168,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
 
 ### 1. JSONL을 쓴 이유는 무엇인가요?
 
-CSV로도 금액 합산과 태그 검색이 가능합니다. 이 앱은 CSV를 가져올 때 금액을 정수로 변환하고 태그를 나눕니다. 내부 저장에는 [반복 거래의 적용일과 거래 내용](../budget_app/models.py#L140-L155)을 한 객체에 담기 쉬운 JSONL을 골랐습니다. 표로 거래를 주고받을 때는 CSV를 사용합니다. 두 형식 모두 한 건씩 읽을 수 있습니다.
+CSV로도 금액 합산과 태그 검색이 가능합니다. 이 앱은 CSV를 가져올 때 금액을 정수로 변환하고 태그를 나눕니다. 내부 저장에는 [반복 거래의 적용일과 거래 내용](../budget_app/models.py#L177-L195)을 한 객체에 담기 쉬운 JSONL을 골랐습니다. 표로 거래를 주고받을 때는 CSV를 사용합니다. 두 형식 모두 한 건씩 읽을 수 있습니다.
 
 ### 2. 서비스와 저장소를 왜 분리했나요?
 
@@ -220,6 +225,6 @@ ZIP을 빈 폴더에 풀고 `python -m budget_app --data-dir 복구폴더 list`�
 python -m unittest discover -s tests -v
 ```
 
-CLI 통합 테스트 17개는 실제 명령 실행과 실패 후 파일 보존을 검사합니다. 리뷰에서 추가한 세 사례는 미등록 카테고리 검색, 백업 ZIP 덮어쓰기 방지, 조회 한도에서의 스트리밍 중단입니다. 입력 순서가 섞인 CSV 거래 17,500건을 가져오는 별도 검증에서도 전체 결과가 거래일 내림차순으로 출력됐습니다. [통합 테스트 코드](../tests/test_cli.py)와 [리뷰 결과](../README.md#동료평가에서-재현할-리뷰-결과)를 참고하세요.
+[서비스 테스트 6개](../tests/test_service.py)는 직접 호출 시 잘못된 값 차단, 입력 경로 일치, 예산 경계와 저장소 재조회를 확인합니다. CLI 통합 테스트 17개는 실제 명령 실행과 실패 후 파일 보존을 검사합니다. 리뷰에서 추가한 세 사례는 미등록 카테고리 검색, 백업 ZIP 덮어쓰기 방지, 조회 한도에서의 스트리밍 중단입니다. 입력 순서가 섞인 CSV 거래 17,500건을 가져오는 별도 검증에서도 전체 결과가 거래일 내림차순으로 출력됐습니다. [통합 테스트 코드](../tests/test_cli.py)와 [리뷰 결과](../README.md#동료평가에서-재현할-리뷰-결과)를 참고하세요.
 
 사전평가 후속 질문으로 “검증 실패에도 시간이 찍히는 이유는 무엇인가요?”를 사용할 수 있습니다. measure_time의 finally가 먼저 실행되고, log_execution이 예외 종류를 기록한 뒤 handle_errors가 종료 코드로 변환합니다. 10만 건 병목은 README의 실측 표와 tools/benchmark.py로 재현합니다.

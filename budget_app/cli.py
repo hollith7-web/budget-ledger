@@ -7,19 +7,17 @@ import logging
 import sys
 from collections.abc import Callable
 from contextlib import closing
-from decimal import Decimal
 from functools import wraps
-from itertools import islice
 from pathlib import Path
 from typing import ParamSpec
 
 from .formatting import printable, print_transactions
 from .diagnostics import log_execution, logger, measure_time
 from .models import (
-    DateWindow, LedgerError, TransactionDetails, TransactionFilter, positive_int, split_tags,
+    DateWindow, LedgerError, TransactionDetails, TransactionFilter, positive_int, require_category, valid_day,
     valid_date, valid_month, valid_type,
 )
-from .service import LedgerService, require_category
+from .service import LedgerService
 from .storage import DataFiles
 
 P = ParamSpec("P")
@@ -80,8 +78,8 @@ def ask_details(categories: set[str]) -> TransactionDetails:
     category_name = require_category(input("카테고리: "), categories)
     amount = positive_int(input("금액(양수 정수): "), "금액")
     memo = input("메모(선택): ")
-    tags = split_tags(input("태그(쉼표로 구분, 선택): "))
-    return TransactionDetails(type_value, amount, category_name, memo, tags)
+    tags = input("태그(쉼표로 구분, 선택): ")
+    return TransactionDetails.from_input(type_value, category_name, amount, memo, tags)
 
 
 def add(service: LedgerService, args: argparse.Namespace) -> None:
@@ -93,8 +91,8 @@ def add(service: LedgerService, args: argparse.Namespace) -> None:
 
 def list_transactions(service: LedgerService, args: argparse.Namespace) -> None:
     limit = positive_int(args.limit, "조회 건수")
-    with closing(service.repository.iter_transactions()) as rows:
-        print_transactions(islice(rows, min(limit, sys.maxsize)), service.categories())
+    with closing(service.latest(limit)) as rows:
+        print_transactions(rows, service.categories())
 
 
 def search(service: LedgerService, args: argparse.Namespace) -> None:
@@ -131,11 +129,11 @@ def summary(service: LedgerService, args: argparse.Namespace) -> None:
     print(f"총 수입: {report.income:,}원")
     print(f"총 지출: {report.expense:,}원")
     print(f"잔액: {report.balance:,}원")
-    if report.budget is not None:
-        used = Decimal(report.expense) * 100 / report.budget
+    used = report.usage_rate
+    if used is not None:
         print(f"예산: {report.budget:,}원 (사용률 {used:.1f}%)")
-        if report.expense > report.budget:
-            print(f"[경고] 예산 초과 ({report.expense - report.budget:,}원)")
+        if report.over_budget_by:
+            print(f"[경고] 예산 초과 ({report.over_budget_by:,}원)")
         else:
             print("예산 초과 아님")
     print(f"지출 TOP {top}")
@@ -192,9 +190,7 @@ def backup(service: LedgerService, args: argparse.Namespace) -> None:
 
 def add_rule(service: LedgerService, args: argparse.Namespace) -> None:
     categories = available_categories(service)
-    day = positive_int(input("매월 일자(1~31): "), "반복 일자")
-    if day > 31:
-        raise LedgerError("반복 일자가 올바르지 않습니다.", "1~31 사이의 정수를 입력하세요.")
+    day = valid_day(positive_int(input("매월 일자(1~31): "), "반복 일자"))
     rule = service.add_rule(day, ask_details(categories))
     print(f"[저장 완료] rule={rule.id}")
 

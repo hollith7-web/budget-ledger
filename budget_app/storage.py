@@ -14,7 +14,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import BinaryIO, TypeVar
 
-from .models import LedgerError, Transaction
+from .models import (
+    LedgerError, RecurringRule, Transaction, field_int, field_text, valid_category, valid_month,
+)
 
 T = TypeVar("T")
 SORT_CHUNK = 1024
@@ -188,3 +190,52 @@ class TransactionRepository:
                     streams = [stack.enter_context(closing(read_rows(run, Transaction.from_row))) for run in runs]
                     self.rewrite(newest_first(*streams))
             return count
+
+
+def decode_category(row: dict[str, object]) -> str:
+    return valid_category(field_text(row, "name"))
+
+
+def decode_budget(row: dict[str, object]) -> tuple[str, int]:
+    return valid_month(field_text(row, "month")), field_int(row, "amount")
+
+
+@dataclass(frozen=True)
+class CategoryRepository:
+    path: Path
+
+    def all(self) -> set[str]:
+        return set(read_rows(self.path, decode_category))
+
+    def save(self, categories: set[str]) -> None:
+        replace_rows(self.path, ({"name": name} for name in sorted(categories)))
+
+
+@dataclass(frozen=True)
+class BudgetRepository:
+    path: Path
+
+    def set(self, month: str, amount: int) -> int | None:
+        budgets = dict(read_rows(self.path, decode_budget))
+        previous = budgets.get(month)
+        budgets[month] = amount
+        replace_rows(self.path, ({"month": key, "amount": value} for key, value in sorted(budgets.items())))
+        return previous
+
+    def get(self, month: str) -> int | None:
+        with closing(read_rows(self.path, decode_budget)) as budgets:
+            for key, amount in budgets:
+                if key == month:
+                    return amount
+        return None
+
+
+@dataclass(frozen=True)
+class RecurringRepository:
+    path: Path
+
+    def all(self) -> list[RecurringRule]:
+        return list(read_rows(self.path, RecurringRule.from_row))
+
+    def save(self, rules: Iterable[RecurringRule]) -> None:
+        replace_rows(self.path, (rule.to_row() for rule in rules))

@@ -272,16 +272,25 @@ class Demo:
         return "프로세스 종료 코드 비교 · 잘못된 한도 1, 정상 조회 0"
 
     def q2_1(self):
-        print("수정 명령의 호출 흐름과 각 모듈의 역할")
+        print("8개 핵심 모듈 · 거래 수정과 후속 조회에 쓰이는 기능, CSV·백업 전용 기능")
         print("cli.py         update · 명령 인자 수집")
         print("service.py     LedgerService.update · 수정할 필드 선택")
         print("models.py      positive_int · 금액 검증, Transaction · 거래 표현")
         print("storage.py     TransactionRepository.rewrite · 최신순 파일 교체")
         print("formatting.py  print_transactions · 수정 결과 표 출력")
         print("diagnostics.py log_execution / measure_time · 실행 로그와 시간")
+        print("csv_io.py      CSV 한 행을 거래로 변환하고 파일로 내보내기")
+        print("backup.py      ZIP 생성과 백업 경로 보호")
         print("날짜를 바꾸면 조회 순서도 바뀌는지 통합 테스트로 확인합니다.")
         self.test("test_update_delete_and_protection")
-        return "핵심 모듈 6개 · 1월 7일로 수정한 5,000원 거래가 6일 거래보다 먼저 표시됨"
+        self.action("공통 입력 처리", 'TransactionDetails.from_input("expense", "food", amount, "점심", "meal, work, meal")',
+                    goal="CLI가 넘기는 정수와 CSV가 넘기는 문자열로 같은 거래 내용이 만들어지는지 비교합니다.")
+        direct = TransactionDetails.from_input("expense", "food", 15000, "점심", "meal, work, meal")
+        imported = TransactionDetails.from_input("expense", "food", "15000", "점심", "meal, work, meal")
+        print("CLI 입력 결과", direct)
+        print("CSV 입력 결과", imported)
+        check(direct == imported and direct.tags == ("meal", "work"), "공통 변환 결과 불일치")
+        return "수정 후 최신순 유지 · 두 입력 경로의 금액과 중복 제거된 태그가 일치합니다."
 
     def q2_2(self):
         self.action("Python · 객체 생성과 수정본 비교",
@@ -297,7 +306,43 @@ class Demo:
         print("원본 금액 / 수정 금액 / 같은 ID / 같은 객체")
         print(original.amount, edited.amount, original.id == edited.id, original is edited)
         check(original.amount == 15000 and edited.id == original.id and original is not edited, "객체 복사")
-        return "입력값과 식별 가능한 거래를 분리 · 수정본을 만들어 원본 보존"
+        self.action("모델과 서비스의 검증 경계",
+                    'TransactionDetails("expense", 0, "food")\n'
+                    'service.add("2024-01-15", TransactionDetails("expense", 1000, "unknown"))\n'
+                    'service.set_budget("2024-01", 0)',
+                    goal="CLI를 거치지 않고 호출해도 잘못된 값을 저장 전에 차단하는지 확인합니다.")
+        with self.files.session():
+            service = LedgerService(self.files)
+            before = [path.read_bytes() for path in self.files.records]
+            for label, operation in (
+                ("모델 · 0원 거래", lambda: TransactionDetails("expense", 0, "food")),
+                ("서비스 · 미등록 카테고리", lambda: service.add(
+                    "2024-01-15", TransactionDetails("expense", 1000, "unknown"))),
+                ("서비스 · 0원 예산", lambda: service.set_budget("2024-01", 0)),
+            ):
+                try:
+                    operation()
+                except LedgerError as error:
+                    print(f"  {label} → 거부 · {error}")
+                else:
+                    raise RuntimeError(f"{label} 검증 누락")
+            check(before == [path.read_bytes() for path in self.files.records], "원본 변경")
+            print("[검증] JSONL 4개의 내용이 모두 그대로입니다.")
+
+        self.action("정상 수정과 저장소 재조회",
+                    'service.update(item.id, {"amount": "2500"})\n'
+                    'LedgerService(files).repository.get(item.id)',
+                    goal="시연용 1월 15일 식비를 수정하고 저장된 금액과 ID를 새 저장소에서 확인합니다.")
+        with self.files.session():
+            service = LedgerService(self.files)
+            item = next(t for t in service.latest(5) if t.date == "2024-01-15")
+            service.update(item.id, {"amount": "2500"})
+        with self.files.session():
+            saved = LedgerService(self.files).repository.get(item.id)
+        check(saved.amount == 2500 and saved.id == item.id and saved.created_at == item.created_at,
+              "수정 결과 불일치")
+        print(f"  {saved.id} · {item.amount:,}원 → {saved.amount:,}원 · 등록 시각 유지")
+        return "모델은 한 건의 값, 서비스는 업무 규칙, 저장소는 파일 반영과 재조회를 맡습니다."
 
     def q2_3(self):
         print("잠금 → ID 확인 → 임시 파일 작성 → fsync → os.replace")
@@ -343,7 +388,7 @@ class Demo:
 
     def q3_3(self):
         from budget_app.models import TransactionFilter
-        from budget_app.service import csv_transactions
+        from budget_app.csv_io import csv_transactions
 
         self.action("금액의 타입이 왜 중요할까요?",
                     'get_type_hints(TransactionDetails)["amount"]\n'

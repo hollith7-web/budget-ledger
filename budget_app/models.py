@@ -28,6 +28,8 @@ def valid_date(value: str) -> str:
 
 
 def valid_month(value: str) -> str:
+    if not isinstance(value, str):
+        raise LedgerError("월 형식이 올바르지 않습니다.", "YYYY-MM 형식으로 입력하세요.")
     value = value.strip()
     try:
         return valid_date(f"{value}-01")[:7]
@@ -35,19 +37,29 @@ def valid_month(value: str) -> str:
         raise LedgerError(f"월이 올바르지 않습니다 ({value!r}).", "YYYY-MM 형식으로 입력하세요. 예: 2024-01") from None
 
 
+def require_positive(value: int, field: str) -> int:
+    if type(value) is not int or value <= 0:
+        raise LedgerError(f"{field} 값이 올바르지 않습니다 ({value!r}).", "0보다 큰 정수를 입력하세요. 예: 15000")
+    return value
+
+
+def valid_day(day: int) -> int:
+    if type(day) is not int or not 1 <= day <= 31:
+        raise LedgerError("반복 일자가 올바르지 않습니다.", "1~31 사이의 정수를 입력하세요.")
+    return day
+
+
 def positive_int(value: str, field: str) -> int:
     try:
         if re.fullmatch(r"[0-9]+", value.strip()):
-            number = int(value)
-            if number > 0:
-                return number
+            return require_positive(int(value), field)
     except ValueError:
         pass
     raise LedgerError(f"{field} 값이 올바르지 않습니다 ({value!r}).", "0보다 큰 정수를 입력하세요. 예: 15000")
 
 
 def valid_type(value: str) -> TransactionType:
-    value = value.strip()
+    value = value.strip() if isinstance(value, str) else ""
     if value == "income":
         return "income"
     if value == "expense":
@@ -56,10 +68,17 @@ def valid_type(value: str) -> TransactionType:
 
 
 def valid_category(value: str) -> str:
-    value = value.strip()
+    value = value.strip() if isinstance(value, str) else ""
     if not value or not value.isprintable():
         raise LedgerError("카테고리 이름이 비어 있거나 제어 문자가 들어 있습니다.", "표시할 수 있는 이름을 입력하세요. 예: food")
     return value
+
+
+def require_category(name: str, categories: set[str]) -> str:
+    name = valid_category(name)
+    if name not in categories:
+        raise LedgerError(f"등록되지 않은 카테고리입니다 ({name!r}).", "category list로 확인하거나 category add로 먼저 등록하세요.")
+    return name
 
 
 def split_tags(value: str) -> tuple[str, ...]:
@@ -89,6 +108,24 @@ class TransactionDetails:
     memo: str = ""
     tags: tuple[str, ...] = ()
 
+    def __post_init__(self) -> None:
+        require_positive(self.amount, "금액")
+        object.__setattr__(self, "type", valid_type(self.type))
+        object.__setattr__(self, "category", valid_category(self.category))
+        if not isinstance(self.memo, str) or not isinstance(self.tags, tuple) or not all(
+            isinstance(tag, str) for tag in self.tags
+        ):
+            raise LedgerError("메모 또는 태그 형식이 올바르지 않습니다.", "문자열 메모와 문자열 튜플을 사용하세요.")
+
+    @staticmethod
+    def from_input(kind: str, category: str, amount: str | int, memo: str = "", tags: str = "") -> TransactionDetails:
+        """CLI가 검사한 정수와 CSV 셀을 동일한 거래 모델로 변환한다."""
+        return TransactionDetails(
+            type=valid_type(kind),
+            amount=positive_int(amount, "금액") if isinstance(amount, str) else amount,
+            category=category, memo=memo, tags=split_tags(tags),
+        )
+
     @classmethod
     def from_row(cls, row: dict[str, object]) -> TransactionDetails:
         tags = row.get("tags", [])
@@ -100,7 +137,7 @@ class TransactionDetails:
         return cls(
             valid_type(field_text(row, "type")),
             field_int(row, "amount"),
-            valid_category(field_text(row, "category")),
+            field_text(row, "category"),
             memo,
             tuple(tags),
         )
@@ -143,11 +180,14 @@ class RecurringRule:
     day: int
     details: TransactionDetails
 
+    def __post_init__(self) -> None:
+        valid_day(self.day)
+
     @classmethod
     def from_row(cls, row: dict[str, object]) -> RecurringRule:
         day = field_int(row, "day")
         details = row["details"]
-        if day > 31 or not isinstance(details, dict):
+        if not isinstance(details, dict):
             raise ValueError("반복 규칙에는 1~31 사이의 일자와 거래 정보가 필요합니다.")
         return cls(field_text(row, "id"), day, TransactionDetails.from_row(details))
 

@@ -56,8 +56,8 @@ Python 객체 비교나 파일 검증은 실행한 코드와 결과를 표시합
 | 1-5 | UTF-8 CSV 6열, 쉼표가 든 메모와 두 태그 왕복 |
 | 1-6 | 잘못된 한도와 누락 파일에 대한 오류·힌트 |
 | 1-7 | 오류 직후 코드 1과 정상 조회 코드 0 |
-| 2-1 | 여섯 모듈의 책임과 거래 수정 통합 테스트 |
-| 2-2 | 입력 객체와 거래 객체, 원본·수정본 금액과 ID 비교 |
+| 2-1 | 8개 모듈의 역할, 수정 후 최신순 조회, CLI·CSV 입력 변환 비교 |
+| 2-2 | 객체와 ID 비교, 잘못된 요청 3개 거부와 원본 보존, 수정 후 재조회 |
 | 2-3 | 동시 접근 차단과 교체 실패 시 원본 보존 테스트 |
 | 3-1 | 둘째 행 손상 시 한도 1과 2의 차이, 복합 검색 테스트 |
 | 3-2 | 정상·실패 시 데코레이터의 로그 순서와 경과 시간 |
@@ -255,6 +255,8 @@ flowchart LR
     CLI --> Service["서비스 · 거래와 예산 규칙"]
     Service --> Models["모델 · dataclass와 값 검증"]
     Service --> Storage["저장소 · 스트리밍과 원자적 교체"]
+    Service --> CSV["CSV 읽기와 쓰기"]
+    Service --> Backup["ZIP 백업"]
     Storage --> Files[("JSONL 파일 4개")]
     CLI --> Table["콘솔 표"]
 ```
@@ -263,17 +265,21 @@ flowchart LR
 | --- | --- |
 | [`__main__.py`](budget_app/__main__.py) · [`cli.py`](budget_app/cli.py) | `python -m budget_app` 진입점, `argparse` 옵션 정의, 대화형 입력, `@handle_errors` 적용 |
 | [`models.py`](budget_app/models.py) | `Transaction`, `RecurringRule` 데이터 클래스, 타입 힌트, `valid_date`, `positive_int`, 검색 조건 결합 |
-| [`service.py`](budget_app/service.py) | 카테고리 참조 보호, 월별 집계, 예산·반복 거래 정책, CSV 교환과 백업 |
+| [`service.py`](budget_app/service.py) | 카테고리 참조 보호, 월별 집계, 예산·반복 거래 정책, CSV와 백업 작업 위임 |
+| [`csv_io.py`](budget_app/csv_io.py) | CSV 헤더·인코딩·행 번호 처리, 거래 변환과 출력 |
+| [`backup.py`](budget_app/backup.py) | ZIP 백업 생성 및 내보내기 대상 보호 |
 | [`storage.py`](budget_app/storage.py) | `read_rows`와 `iter_transactions`, 정렬 파일 병합, `atomic_path`, `.ledger.lock` |
 | [`formatting.py`](budget_app/formatting.py) | 거래 표를 한 행씩 표시하고 한글 폭과 금액 정렬을 계산 |
 
+**공통 처리와 책임 경계**　[거래 모델](budget_app/models.py#L103-L143)은 CLI와 CSV가 공유하는 `from_input()`으로 입력을 정리하고, 직접 생성한 거래에도 `__post_init__()` 검증을 적용합니다. [월별 보고서](budget_app/service.py#L27-L47)는 사용률과 초과액을 계산하고 CLI는 표시만 맡습니다. [서비스](budget_app/service.py#L50-L57)는 거래·카테고리·예산·반복 규칙을 각각 담당하는 네 저장소에 읽기와 쓰기를 맡깁니다.
+
 ### 최신순을 유지하는 제너레이터
 
-정렬 키는 **거래일, 등록 시각, ID**입니다. 쓰기 과정에서 기존 정렬 흐름과 새 거래 흐름을 `heapq.merge`로 병합해 저장 순서를 유지합니다. `read_rows()`는 JSONL을 한 줄 읽고 해석해 `yield`하며, `iter_transactions()`가 거래 하나씩 전달합니다. 아래 조회는 N건까지만 요청하고 `closing`으로 읽던 파일을 닫습니다. [목록 조회 코드](budget_app/cli.py#L94)
+정렬 키는 **거래일, 등록 시각, ID**입니다. 쓰기 과정에서 기존 정렬 흐름과 새 거래 흐름을 `heapq.merge`로 병합해 저장 순서를 유지합니다. `read_rows()`는 JSONL을 한 줄 읽고 해석해 `yield`하며, `iter_transactions()`가 거래 하나씩 전달합니다. 아래 조회는 N건까지만 요청하고 `closing`으로 읽던 파일을 닫습니다. [목록 조회 코드](budget_app/cli.py#L92)
 
 ```python
-with closing(service.repository.iter_transactions()) as rows:
-    print_transactions(islice(rows, min(limit, sys.maxsize)), service.categories())
+with closing(service.latest(limit)) as rows:
+    print_transactions(rows, service.categories())
 ```
 
 | 작업 | 처리 비용과 메모리에 두는 데이터 |
@@ -288,7 +294,7 @@ with closing(service.repository.iter_transactions()) as rows:
 
 `Transaction`은 `@dataclass(frozen=True)`로 정의합니다. 수정은 `dataclasses.replace()`로 변경본을 만들고 기존 ID를 유지합니다. `Literal["income", "expense"]`, `amount: int`, `tags: tuple[str, ...]`는 코드가 기대하는 값을 표현합니다. `positive_int()`와 `valid_type()`은 실제 CLI·CSV 입력을 실행 중에 검사합니다.
 
-`@handle_errors`를 `main()`에 적용해 잘못된 옵션, 입력 중단, 파일 오류를 한 곳에서 이유·힌트·종료 코드로 바꿉니다. 거래 CRUD와 예산 계산은 서비스가 담당하므로 각 업무 함수에서 사용자 메시지 형식을 반복해서 구현할 필요가 없습니다. [데코레이터 코드](budget_app/cli.py#L30)
+`@handle_errors`를 `main()`에 적용해 잘못된 옵션, 입력 중단, 파일 오류를 한 곳에서 이유·힌트·종료 코드로 바꿉니다. 거래 CRUD와 예산 계산은 서비스가 담당하므로 각 업무 함수에서 사용자 메시지 형식을 반복해서 구현할 필요가 없습니다. [데코레이터 코드](budget_app/cli.py#L28)
 
 ### 쓰기 실패와 동시 접근 처리
 
@@ -297,11 +303,11 @@ with closing(service.repository.iter_transactions()) as rows:
 3. `os.replace()`가 성공하면 대상 경로가 완성된 새 파일을 가리킵니다. 실패하면 기존 경로에 원본 파일이 남습니다.
 4. 명령 실행 중에는 데이터 폴더의 `.ledger.lock`에 운영체제 파일 잠금을 획득합니다. 이미 사용 중이면 두 번째 명령은 힌트와 함께 종료합니다.
 
-CSV 가져오기는 모든 행의 검증과 정렬을 마친 뒤 거래 파일을 교체합니다. 백업도 같은 폴더 잠금 안에서 네 JSONL 파일을 읽어 ZIP을 생성합니다. 복구를 확인할 때는 ZIP을 빈 폴더에 풀고 `--data-dir`로 그 폴더를 지정합니다. [원자적 교체 코드](budget_app/storage.py#L25) · [잠금 코드](budget_app/storage.py#L65)
+CSV 가져오기는 모든 행의 검증과 정렬을 마친 뒤 거래 파일을 교체합니다. 백업도 같은 폴더 잠금 안에서 네 JSONL 파일을 읽어 ZIP을 생성합니다. 복구를 확인할 때는 ZIP을 빈 폴더에 풀고 `--data-dir`로 그 폴더를 지정합니다. [원자적 교체 코드](budget_app/storage.py#L27) · [잠금 코드](budget_app/storage.py#L67)
 
 ## 저장 파일과 CSV
 
-**앱은 JSONL 4개를 원본으로 사용하고, CSV로 거래를 주고받습니다.** [가져오기](budget_app/service.py#L171-L175)는 CSV를 검증해 새 거래로 등록하고, [내보내기](budget_app/service.py#L177-L192)는 기간별 거래를 표로 복사합니다. 내보낸 CSV를 수정해도 원본은 그대로입니다. 거래 ID·등록 시각·카테고리 목록·월 예산·반복 규칙까지 복원하려면 [ZIP 백업](budget_app/service.py#L194-L202)을 사용하세요.
+**앱은 JSONL 4개를 원본으로 사용하고, CSV로 거래를 주고받습니다.** [가져오기](budget_app/service.py#L142-L146)는 CSV를 검증해 새 거래로 등록하고, [내보내기](budget_app/service.py#L148-L152)는 기간별 거래를 표로 복사합니다. 내보낸 CSV를 수정해도 원본은 그대로입니다. 거래 ID·등록 시각·카테고리 목록·월 예산·반복 규칙까지 복원하려면 [ZIP 백업](budget_app/backup.py#L19-L28)을 사용하세요.
 
 두 형식 모두 금액 합산과 태그 검색이 가능합니다. 반복 규칙의 적용일과 거래 내용을 한 객체로 저장하고 복원하기 쉬워 내부 저장에 JSONL을 사용합니다. 단순한 예산과 카테고리도 같은 형식으로 관리해 읽기와 검증, 안전한 저장 코드를 공유합니다. CSV는 스프레드시트에서 거래를 비교하기 쉽습니다. [문항 4-1의 형식별 비교와 파일 흐름](docs/evaluation-answers.md#4-1-jsonl과-csv의-장단점은-무엇이고-왜-jsonl을-선택했는가)
 
@@ -372,7 +378,7 @@ python -m budget_app --debug budget set --month 2024-01 --amount 500000 2>> budg
 
 #### 항목 15 · 거래 100,000건의 병목
 
-**1,024건은 CSV 가져오기에서만 쓰는 정렬 묶음의 최대 크기입니다.** 과제에서 요구한 `list`와 `search`는 최신순으로 저장된 파일을 제너레이터로 한 건씩 읽습니다. 순서가 섞인 CSV도 최신순으로 저장하려고 [가져오기 단계](budget_app/storage.py#L160-L190)에서만 여러 건을 모아 정렬합니다. 묶음 크기는 구현에서 선택했습니다.
+**1,024건은 CSV 가져오기에서만 쓰는 정렬 묶음의 최대 크기입니다.** 과제에서 요구한 `list`와 `search`는 최신순으로 저장된 파일을 제너레이터로 한 건씩 읽습니다. 순서가 섞인 CSV도 최신순으로 저장하려고 [가져오기 단계](budget_app/storage.py#L162-L192)에서만 여러 건을 모아 정렬합니다. 묶음 크기는 구현에서 선택했습니다.
 
 재현 명령은 `python tools/benchmark.py`입니다. 임시 폴더에서 366일에 걸친 지출 100,000건을 날짜가 섞인 CSV로 만들고 각 명령을 새 Python 프로세스에서 실행합니다. 아래 값은 Windows에서 한 차례 측정한 경과 시간이며 프로세스 시작 비용을 포함합니다. 검색은 일치하지 않는 메모, 요약은 1월로 고정해 출력 비용을 작게 유지합니다. [측정 코드](tools/benchmark.py)
 
@@ -411,7 +417,7 @@ python -m budget_app --debug budget set --month 2024-01 --amount 500000 2>> budg
 
 ### 구현 위치와 입력 정책
 
-명령은 `build_parser()`에서 CLI 함수로 연결됩니다. 거래 변경·요약·CSV는 `LedgerService`, 최신순 읽기와 교체는 `TransactionRepository`가 담당합니다. 빈 폴더에서는 `DataFiles.session()`이 잠금을 잡고 누락된 JSONL을 생성한 뒤 명령을 실행합니다.
+명령은 `build_parser()`에서 CLI 함수로 연결됩니다. `LedgerService`가 거래 변경·요약과 CSV 작업 순서를 정합니다. CSV 변환은 [csv_io.py](budget_app/csv_io.py), 최신순 읽기와 교체는 `TransactionRepository`가 담당합니다. 빈 폴더에서는 `DataFiles.session()`이 잠금을 잡고 누락된 JSONL을 생성한 뒤 명령을 실행합니다.
 
 | 인터페이스 | 반환값 및 실패 계약 |
 | --- | --- |
@@ -421,7 +427,7 @@ python -m budget_app --debug budget set --month 2024-01 --amount 500000 2>> budg
 
 현재 가져오기 정책은 전체 성공 시 반영입니다. 부분 성공 모드를 확장한다면 `--skip-errors`로 명시한 경우에만 유효 행을 임시 파일에 모으고, 제외된 행 번호·사유와 반영 건수를 보고하도록 설계할 수 있습니다. 원본 파일 교체가 실패하면 성공 건수도 0으로 처리해야 합니다.
 
-Windows의 Python 3.12에서 초기 제출본의 CLI 테스트 13개에 리뷰 사례 3개와 진단 로그 테스트 1개를 추가해 **17개**를 검증했습니다. 테스트는 `TemporaryDirectory`로 실행마다 데이터를 분리하고, 실제 명령의 stdout·stderr·종료 코드와 저장 파일을 검사합니다. [테스트 전체 코드](tests/test_cli.py)
+Windows의 Python 3.12에서 초기 제출본의 CLI 테스트 13개에 리뷰 사례 3개와 진단 로그 테스트 1개를 추가해 **CLI 17개**를 검증했습니다. 이번 리팩터링에서 [서비스 테스트 6개](tests/test_service.py)를 추가해 기본 테스트는 **총 23개**입니다. 테스트는 `TemporaryDirectory`로 실행마다 데이터를 분리하고, 실제 명령의 stdout·stderr·종료 코드와 저장 파일을 검사합니다. [CLI 테스트 코드](tests/test_cli.py)
 
 ```text
 python -m unittest discover -s tests -v
@@ -448,6 +454,7 @@ python -m unittest discover -s tests -v
 | 2026-12-08 | 과제 원문 대조 리뷰 | 미등록 카테고리 검색과 백업 덮어쓰기를 수정했습니다. 두 오류의 회귀 테스트와 목록 스트리밍의 중단 지점을 확인하는 테스트를 추가했습니다. |
 | 2026-12-08 | AI 사전평가 후속 수정 | 실행 로그·예외·시간 측정의 책임을 분리하고 100,000건 실측 및 개선 후보를 기록했습니다. |
 | 2026-12-17 | 성능 비교 실험 | 별도 코드로 10만 건을 4회씩 비교하고 메모리 비용과 조기 종료의 손상 감지 한계를 확인했습니다. |
+| 2026-12-17 | 클래스 책임 분리 | 서비스 직접 호출 시 잘못된 값이 저장되던 문제를 수정했습니다. 거래 입력을 공통화하고 네 저장소, CSV·백업 모듈, 월별 보고서로 역할을 분리했습니다. |
 
 구현 과정에서 먼저 거래 입력과 저장 계약을 정하고, 최신순 조회를 위해 쓰기 시점에 정렬을 유지하도록 했습니다. 그 위에 검색·월별 집계·예산을 추가한 뒤, CSV 일괄 등록과 수정·삭제의 실패 경로를 임시 파일 교체로 처리했습니다. 마지막으로 반복 거래·백업을 같은 저장 정책에 연결하고 실제 CLI 테스트를 작성했습니다. [전체 Git 커밋 이력](https://github.com/hollith7-web/budget-ledger/commits/main/)
 

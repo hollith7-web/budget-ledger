@@ -3,24 +3,25 @@
 from __future__ import annotations
 
 import calendar
-import csv
 import logging
+import sys
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from decimal import Decimal
+from itertools import islice
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid4, uuid5
-from zipfile import ZIP_DEFLATED, ZipFile
 
+from .backup import create_backup, protect_backup
+from .csv_io import csv_transactions, write_csv
 from .models import (
     DateWindow, LedgerError, RecurringRule, Transaction, TransactionDetails, TransactionFilter,
-    field_int, field_text, positive_int, split_tags, valid_category, valid_date, valid_month, valid_type,
+    positive_int, require_category, require_positive, split_tags, valid_category, valid_date, valid_month, valid_type,
 )
-from .storage import DataFiles, TransactionRepository, atomic_path, read_rows, replace_rows
-
-CSV_REQUIRED = ("date", "type", "category", "amount")
-CSV_COLUMNS = (*CSV_REQUIRED, "memo", "tags")
+from .storage import (
+    BudgetRepository, CategoryRepository, DataFiles, RecurringRepository, TransactionRepository,
+)
 
 
 @dataclass
@@ -35,61 +36,34 @@ class MonthlySummary:
     def balance(self) -> int:
         return self.income - self.expense
 
+    @property
+    def usage_rate(self) -> Decimal | None:
+        if self.budget is None:
+            return None
+        return Decimal(self.expense) * 100 / self.budget
 
-def decode_category(row: dict[str, object]) -> str:
-    return valid_category(field_text(row, "name"))
-
-
-def decode_budget(row: dict[str, object]) -> tuple[str, int]:
-    return valid_month(field_text(row, "month")), field_int(row, "amount")
-
-
-def require_category(name: str, categories: set[str]) -> str:
-    name = valid_category(name)
-    if name not in categories:
-        raise LedgerError(f"등록되지 않은 카테고리입니다 ({name!r}).", "category list로 확인하거나 category add로 먼저 등록하세요.")
-    return name
-
-
-def csv_transactions(source: Path, categories: set[str]) -> Iterator[Transaction]:
-    with source.open(encoding="utf-8-sig", newline="") as stream:
-        reader = csv.DictReader(stream, strict=True)
-        try:
-            headers = reader.fieldnames or []
-            missing = set(CSV_REQUIRED).difference(headers)
-            if missing:
-                raise LedgerError(f"필수 CSV 열이 없습니다 ({', '.join(sorted(missing))}).", "date,type,category,amount 헤더를 포함하세요.")
-            if len(set(headers)) != len(headers):
-                raise LedgerError("CSV에 중복된 열 이름이 있습니다.", "각 열에 서로 다른 이름을 사용하세요.")
-            for row in reader:
-                if None in row or any(row[name] is None for name in CSV_REQUIRED):
-                    raise LedgerError("CSV 열 개수가 올바르지 않습니다.", '누락된 값을 채우고 쉼표를 포함한 셀은 큰따옴표로 감싸세요.')
-                details = TransactionDetails(
-                    valid_type(row["type"]), positive_int(row["amount"], "금액"),
-                    require_category(row["category"], categories), row.get("memo") or "",
-                    split_tags(row.get("tags") or ""),
-                )
-                yield Transaction.create(valid_date(row["date"]), details)
-        except LedgerError as error:
-            raise LedgerError(f"CSV {reader.reader.line_num or 1}행. {error}", error.hint) from None
-        except csv.Error as error:
-            raise LedgerError(f"CSV {reader.reader.line_num or 1}행을 해석할 수 없습니다 ({error}).", "올바른 UTF-8 CSV인지 확인하고 셀의 큰따옴표를 짝지으세요.") from None
+    @property
+    def over_budget_by(self) -> int:
+        return 0 if self.budget is None else max(0, self.expense - self.budget)
 
 
 class LedgerService:
     def __init__(self, files: DataFiles) -> None:
         self.files = files
         self.repository = TransactionRepository(files.transactions)
+        self.category_store = CategoryRepository(files.categories)
+        self.budget_store = BudgetRepository(files.budgets)
+        self.rule_store = RecurringRepository(files.recurring)
 
     def categories(self) -> set[str]:
-        return set(read_rows(self.files.categories, decode_category))
+        return self.category_store.all()
 
     def add_category(self, name: str) -> str:
         name = valid_category(name)
         categories = self.categories()
         if name in categories:
             raise LedgerError(f"이미 등록된 카테고리입니다 ({name!r}).", "category list에서 기존 이름을 확인하세요.")
-        self.save_categories(categories | {name})
+        self.category_store.save(categories | {name})
         return name
 
     def remove_category(self, name: str) -> str:
@@ -100,11 +74,13 @@ class LedgerService:
                 raise LedgerError(f"거래가 사용 중인 카테고리입니다 ({name!r}).", "search --category로 거래를 찾고 update --id ID --category 대체이름으로 등록된 카테고리에 옮기세요.")
         if any(rule.details.category == name for rule in self.rules()):
             raise LedgerError(f"반복 규칙이 사용 중인 카테고리입니다 ({name!r}).", "recurring list로 확인하고 관련 규칙을 삭제하세요.")
-        self.save_categories(categories - {name})
+        self.category_store.save(categories - {name})
         return name
 
-    def save_categories(self, categories: set[str]) -> None:
-        replace_rows(self.files.categories, ({"name": name} for name in sorted(categories)))
+    def latest(self, limit: int) -> Iterator[Transaction]:
+        limit = require_positive(limit, "조회 건수")
+        with closing(self.repository.iter_transactions()) as rows:
+            yield from islice(rows, min(limit, sys.maxsize))
 
     def add(self, date_value: str, details: TransactionDetails) -> Transaction:
         require_category(details.category, self.categories())
@@ -141,6 +117,7 @@ class LedgerService:
 
     def summary(self, month: str, top: int) -> MonthlySummary:
         month = valid_month(month)
+        require_positive(top, "순위 건수")
         criteria = TransactionFilter(window=DateWindow(month=month))
         income = expense = count = 0
         expenses: dict[str, int] = {}
@@ -155,18 +132,12 @@ class LedgerService:
         return MonthlySummary(count, income, expense, ranking, self.budget(month))
 
     def set_budget(self, month: str, amount: int) -> None:
-        budgets = dict(read_rows(self.files.budgets, decode_budget))
-        previous = budgets.get(month)
-        budgets[month] = amount
-        replace_rows(self.files.budgets, ({"month": key, "amount": value} for key, value in sorted(budgets.items())))
+        month = valid_month(month)
+        previous = self.budget_store.set(month, require_positive(amount, "예산"))
         logging.getLogger("budget_app").debug("budget month=%s previous=%s new=%d", month, previous, amount)
 
     def budget(self, month: str) -> int | None:
-        with closing(read_rows(self.files.budgets, decode_budget)) as budgets:
-            for key, amount in budgets:
-                if key == month:
-                    return amount
-        return None
+        return self.budget_store.get(valid_month(month))
 
     def import_csv(self, source: Path) -> int:
         """반영 건수를 반환한다. 행 검증 실패 시 LedgerError와 함께 배치 전체를 취소한다."""
@@ -176,41 +147,20 @@ class LedgerService:
 
     def export_csv(self, target: Path, window: DateWindow) -> int:
         self.files.check_csv_path(target)
-        destination = target.resolve()
-        if destination.parent == (self.files.directory / "backups").resolve() and destination.match("ledger_*.zip"):
-            raise LedgerError("백업 ZIP을 CSV로 덮어쓸 수 없습니다.", "--out에 별도의 CSV 파일 이름을 지정하세요.")
-        count = 0
-        with atomic_path(target) as staged:
-            with staged.open("w", encoding="utf-8", newline="") as stream:
-                writer = csv.writer(stream)
-                # UTF-8 출력의 첫 행에는 고정된 교환 스키마 순서로 헤더를 쓴다.
-                writer.writerow(CSV_COLUMNS)
-                with closing(self.search(TransactionFilter(window=window))) as rows:
-                    for row in rows:
-                        writer.writerow((row.date, row.type, row.category, row.amount, row.memo, ",".join(row.tags)))
-                        count += 1
-        return count
+        protect_backup(self.files, target)
+        with closing(self.search(TransactionFilter(window=window))) as rows:
+            return write_csv(target, rows)
 
     def backup(self) -> Path:
-        folder = self.files.directory / "backups"
-        folder.mkdir(exist_ok=True)
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
-        path = folder / f"ledger_{timestamp}.zip"
-        with atomic_path(path) as staged:
-            with ZipFile(staged, "w", compression=ZIP_DEFLATED) as archive:
-                for source in self.files.records:
-                    archive.write(source, arcname=source.name)
-        return path
+        return create_backup(self.files)
 
     def rules(self) -> list[RecurringRule]:
-        return list(read_rows(self.files.recurring, RecurringRule.from_row))
+        return self.rule_store.all()
 
     def add_rule(self, day: int, details: TransactionDetails) -> RecurringRule:
-        if not 1 <= day <= 31:
-            raise LedgerError("반복 일자가 올바르지 않습니다.", "1~31 사이의 정수를 입력하세요.")
         require_category(details.category, self.categories())
         rule = RecurringRule(f"RC-{uuid4().hex}", day, details)
-        replace_rows(self.files.recurring, (item.to_row() for item in [*self.rules(), rule]))
+        self.rule_store.save([*self.rules(), rule])
         return rule
 
     def remove_rule(self, rule_id: str) -> None:
@@ -218,7 +168,7 @@ class LedgerService:
         retained = [rule for rule in rules if rule.id != rule_id]
         if len(rules) == len(retained):
             raise LedgerError(f"해당 ID의 반복 규칙이 없습니다 ({rule_id!r}).", "recurring list로 반복 규칙 ID를 확인하세요.")
-        replace_rows(self.files.recurring, (rule.to_row() for rule in retained))
+        self.rule_store.save(retained)
 
     def apply_rules(self, month: str) -> tuple[int, int]:
         month = valid_month(month)
