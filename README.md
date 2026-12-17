@@ -31,7 +31,16 @@ python demo.py
 
 예를 들어 **1-1의 두 번째 실행**에서는 간식비 3,500원을 등록합니다. `python -m budget_app --data-dir ledger add` 아래에 입력한 여섯 항목이 표시되고, 저장이 끝나면 발급된 거래 ID와 종료 코드 0이 나옵니다. 다음 수정 명령이 같은 ID를 쓰는지 확인하세요.
 
-각 문항의 임시 폴더에서 `ledger`는 시연 원본, `restored`는 복원본입니다. 샘플 입력 파일은 데모가 준비합니다. Python 객체 비교나 파일 검증은 실행한 코드와 결과를 표시합니다. 기본 실행인 `python demo.py`와 Windows 더블클릭은 한 문항의 명령을 연속 실행합니다.
+**저장 위치**　시연 결과는 종료 후에도 `demo-data/실행시각/문항번호/`에 남습니다. 실행할 때마다 새 폴더를 만들고, 같은 문항을 다시 열면 `1-5-repeat-2`처럼 별도로 보관합니다. 개인 가계부 `data/`와 분리되며 Git에는 올라가지 않습니다. 프로젝트 폴더에서 `explorer.exe .\demo-data`로 확인하세요.
+
+| 확인할 파일 | 문항 폴더 안의 위치 |
+| --- | --- |
+| 원본 거래·카테고리·예산·반복 규칙 | `ledger/`의 JSONL 4개 |
+| 1-5 내보내기와 다시 가져오기 | `lunch.csv`, `imported/transactions.jsonl` · 원본 5건 유지 |
+| 3-1 손상된 둘째 행 시연 | `broken/transactions.jsonl` · 원본과 분리 |
+| 5-1 ZIP 백업과 복원본 | `ledger/backups/`, `restored/` |
+
+Python 객체 비교나 파일 검증은 실행한 코드와 결과를 표시합니다. 기본 실행인 `python demo.py`와 Windows 더블클릭은 한 문항의 명령을 연속 실행합니다.
 
 - **Enter**로 다음 문항에 넘어갑니다. 5-4에서 Enter를 누르면 마칩니다.
 - **문항 번호 입력 후 Enter**로 바로 이동합니다. 예를 들어 `3-1`을 입력하면 제너레이터 시연이 열립니다. 처음부터 해당 문항을 열려면 `python demo.py 3-1`을 실행하세요.
@@ -93,14 +102,15 @@ python -m budget_app list --limit 3
 
 ## 평가 시연
 
-아래 PowerShell 블록을 저장소 루트의 **같은 터미널에서 순서대로** 실행합니다. 첫 블록이 실행마다 새 임시 폴더를 선택하므로 개인 가계부와 평가 데이터가 분리됩니다. 다른 셸에서는 `$demo` 대신 빈 폴더 경로를 지정하고 `category add`, `add`, `recurring add`에 값을 한 줄씩 입력하면 됩니다.
+아래 PowerShell 블록을 저장소 루트의 **같은 터미널에서 순서대로** 실행합니다. 첫 블록이 실행마다 `demo-data/` 아래 새 시연 폴더를 선택하므로 개인 가계부와 평가 데이터가 분리됩니다. 다른 셸에서는 `$demo` 대신 빈 폴더 경로를 지정하고 `category add`, `add`, `recurring add`에 값을 한 줄씩 입력하면 됩니다.
 
 ### 1. 샘플 가져오기와 월별 계산
 
-PowerShell에서 `@ledger`는 아래에 한 번 저장한 실행 옵션을 펼칩니다. 예를 들어 `python @ledger list`는 임시 폴더의 거래를 조회합니다. 한글이 깨지면 같은 터미널에서 `$env:PYTHONIOENCODING = "utf-8"`을 한 번 실행하세요.
+PowerShell에서 `@ledger`는 아래에 한 번 저장한 실행 옵션을 펼칩니다. 예를 들어 `python @ledger list`는 시연 폴더의 거래를 조회합니다. 한글이 깨지면 같은 터미널에서 `$env:PYTHONIOENCODING = "utf-8"`을 한 번 실행하세요.
 
 ```powershell
-$demo = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+$demo = Join-Path (Get-Location).Path ("demo-data/manual-" + (Get-Date -Format 'yyyyMMdd-HHmmss-ffffff'))
+Write-Output $demo
 $ledger = '-m', 'budget_app', '--data-dir', $demo
 foreach ($name in @('food', 'transport', 'rent', 'salary')) {
     $name | python @ledger category add

@@ -27,7 +27,16 @@ python demo.py
 
 예를 들어 **1-1의 두 번째 실행**에서는 간식비 3,500원을 등록합니다. `python -m budget_app --data-dir ledger add` 아래에 입력한 여섯 항목이 표시되고, 저장이 끝나면 발급된 거래 ID와 종료 코드 0이 나옵니다. 다음 수정 명령이 같은 ID를 쓰는지 확인하세요.
 
-각 문항의 임시 폴더에서 `ledger`는 시연 원본, `restored`는 복원본입니다. 샘플 입력 파일은 데모가 준비합니다. Python 객체 비교나 파일 검증은 실행한 코드와 결과를 표시합니다. 기본 실행인 `python demo.py`와 Windows 더블클릭은 한 문항의 명령을 연속 실행합니다.
+**저장 위치**　시연 결과는 종료 후에도 `demo-data/실행시각/문항번호/`에 남습니다. 실행할 때마다 새 폴더를 만들고, 같은 문항을 다시 열면 `1-5-repeat-2`처럼 별도로 보관합니다. 개인 가계부 `data/`와 분리되며 Git에는 올라가지 않습니다. 프로젝트 폴더에서 `explorer.exe .\demo-data`로 확인하세요.
+
+| 확인할 파일 | 문항 폴더 안의 위치 |
+| --- | --- |
+| 원본 거래·카테고리·예산·반복 규칙 | `ledger/`의 JSONL 4개 |
+| 1-5 내보내기와 다시 가져오기 | `lunch.csv`, `imported/transactions.jsonl` · 원본 5건 유지 |
+| 3-1 손상된 둘째 행 시연 | `broken/transactions.jsonl` · 원본과 분리 |
+| 5-1 ZIP 백업과 복원본 | `ledger/backups/`, `restored/` |
+
+Python 객체 비교나 파일 검증은 실행한 코드와 결과를 표시합니다. 기본 실행인 `python demo.py`와 Windows 더블클릭은 한 문항의 명령을 연속 실행합니다.
 
 - **Enter**로 다음 문항에 넘어갑니다. 5-4에서 Enter를 누르면 마칩니다.
 - **문항 번호 입력 후 Enter**로 바로 이동합니다. 예를 들어 `3-1`을 입력하면 제너레이터 시연이 열립니다. 처음부터 해당 문항을 열려면 `python demo.py 3-1`을 실행하세요.
@@ -59,15 +68,16 @@ python demo.py
 
 ### 문항별로 직접 실행하기
 
-Python 3.10 이상과 PowerShell을 사용합니다. 저장소를 내려받고 README.md가 보이는 폴더에서 아래 **데모 준비 명령 보기**를 펼쳐 한 번 실행하세요. 같은 터미널에서 원하는 문항의 데모를 골라 실행할 수 있습니다. 처음부터 다시 하려면 준비 블록을 다시 실행해 새 임시 폴더를 만듭니다.
+Python 3.10 이상과 PowerShell을 사용합니다. 저장소를 내려받고 README.md가 보이는 폴더에서 아래 **데모 준비 명령 보기**를 펼쳐 한 번 실행하세요. 같은 터미널에서 원하는 문항의 데모를 골라 실행할 수 있습니다. 처음부터 다시 하려면 준비 블록을 다시 실행해 `demo-data/` 아래 새 시연 폴더를 만듭니다.
 
-PowerShell에서 `@ledger`는 아래에 한 번 저장한 실행 옵션을 펼칩니다. 예를 들어 `python @ledger list`는 임시 폴더의 거래를 조회합니다. 한글이 깨지면 같은 터미널에서 `$env:PYTHONIOENCODING = "utf-8"`을 한 번 실행하세요.
+PowerShell에서 `@ledger`는 아래에 한 번 저장한 실행 옵션을 펼칩니다. 예를 들어 `python @ledger list`는 시연 폴더의 거래를 조회합니다. 한글이 깨지면 같은 터미널에서 `$env:PYTHONIOENCODING = "utf-8"`을 한 번 실행하세요.
 
 <details>
 <summary>데모 준비 명령 보기 · 샘플 5건 불러오기</summary>
 
 ```powershell
-$demo = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+$demo = Join-Path (Get-Location).Path ("demo-data/manual-" + (Get-Date -Format 'yyyyMMdd-HHmmss-ffffff'))
+Write-Output $demo
 $ledger = '-m', 'budget_app', '--data-dir', $demo
 foreach ($name in 'food','transport','rent','salary') {
     $name | python @ledger category add
@@ -92,7 +102,7 @@ python -m unittest discover -s tests -v
 
 </details>
 
-2026년 12월에 Windows에서 확인한 결과를 각 문항에 요약했습니다. ID, 임시 경로, 실행 시간은 실행마다 달라집니다. 코드 링크는 시연에 사용한 커밋의 함수와 테스트를 가리킵니다.
+2026년 12월에 Windows에서 확인한 결과를 각 문항에 요약했습니다. ID, 시연 경로, 실행 시간은 실행마다 달라집니다. 코드 링크는 시연에 사용한 커밋의 함수와 테스트를 가리킵니다.
 
 ## 항목 1. 기능과 오류 처리
 
@@ -100,7 +110,7 @@ python -m unittest discover -s tests -v
 
 **핵심 답변**　“네. 샘플 5건을 가져온 뒤 최신순 목록과 복합 검색 결과를 확인했고, 1월 지출 합계는 215,000원, 1월 15~30일 내보내기는 2건이었습니다. 따로 추가한 거래는 같은 ID로 수정한 뒤 삭제했고, 다시 검색해 사라진 것까지 확인했습니다.”
 
-**자동 시연**　`python demo.py 1-1 --step` · [이 문항의 시연 코드](../demo.py#L149)
+**자동 시연**　`python demo.py 1-1 --step` · [이 문항의 시연 코드](../demo.py#L150)
 
 **거래 추가**　등록된 카테고리와 날짜를 검사한 뒤 거래를 만들고 저장합니다. 반환된 거래의 ID로 이후 변경을 추적합니다.
 
@@ -571,7 +581,7 @@ python -m unittest discover -s tests -k csv_round_trip -v
 
 **핵심 답변**　“네. 잘못된 입력과 파일 오류 모두 스택트레이스 없이 `[오류]`와 `[힌트]`를 표준 오류에 출력합니다. 조회 한도에 0을 넣으면 양수 입력을 안내하고, 없는 CSV를 지정하면 파일 경로와 접근 권한을 확인하도록 안내합니다.”
 
-**자동 시연**　`python demo.py 1-6 --step` · [이 문항의 시연 코드](../demo.py#L255)
+**자동 시연**　`python demo.py 1-6 --step` · [이 문항의 시연 코드](../demo.py#L256)
 
 **입력 오류 발생**　숫자로만 구성되고 0보다 커야 값을 반환합니다. 실패하면 원인과 입력 예시를 LedgerError에 담습니다.
 
@@ -657,7 +667,7 @@ python @ledger import --from (Join-Path $demo 'missing.csv')
 
 **핵심 답변**　“명령이 끝난 직후 PowerShell에서 `$LASTEXITCODE`를 확인합니다. `list --limit 0`은 1, `list --limit 1`은 0입니다. Ctrl+C로 입력을 중단하면 130을 반환하도록 구현했습니다.”
 
-**자동 시연**　`python demo.py 1-7 --step` · [이 문항의 시연 코드](../demo.py#L264)
+**자동 시연**　`python demo.py 1-7 --step` · [이 문항의 시연 코드](../demo.py#L265)
 
 **성공 경로**　핸들러가 정상적으로 끝나고 세션을 닫으면 0을 반환합니다.
 
@@ -749,7 +759,7 @@ $LASTEXITCODE
 
 **핵심 답변**　“프로그램을 역할에 따라 여섯 개의 핵심 모듈로 나눴습니다. [`cli.py`](../budget_app/cli.py)는 명령과 입력, [`service.py`](../budget_app/service.py)는 거래·예산 규칙, [`models.py`](../budget_app/models.py)는 데이터 구조와 값 검증, [`storage.py`](../budget_app/storage.py)는 파일 읽기와 쓰기를 맡습니다. [`formatting.py`](../budget_app/formatting.py)는 콘솔 표를 만들고 [`diagnostics.py`](../budget_app/diagnostics.py)는 실행 로그와 시간을 기록합니다.”
 
-**자동 시연**　`python demo.py 2-1 --step` · [이 문항의 시연 코드](../demo.py#L273)
+**자동 시연**　`python demo.py 2-1 --step` · [이 문항의 시연 코드](../demo.py#L274)
 
 **CLI에서 변경 요청 구성**　사용자가 지정한 옵션만 모아 서비스에 전달합니다. 옵션 이름이나 출력 문구가 바뀌면 여기부터 봅니다.
 
@@ -898,7 +908,7 @@ python -m unittest discover -s tests -k update_delete -v
 
 **핵심 답변**　“거래 한 건의 값과 정렬 기준은 `Transaction`, 여러 거래와 규칙을 함께 검토하는 업무 판단은 `LedgerService`, ID 조회와 파일 재작성은 `TransactionRepository`에 맡겼습니다. 각 판단에 필요한 정보와 변경 이유를 기준으로 책임을 정했습니다.”
 
-**자동 시연**　`python demo.py 2-2 --step` · [이 문항의 시연 코드](../demo.py#L285)
+**자동 시연**　`python demo.py 2-2 --step` · [이 문항의 시연 코드](../demo.py#L286)
 
 **Transaction의 책임**　거래일, 등록 시각, ID는 한 거래의 값만으로 알 수 있습니다. 모델이 비교 기준을 제공하므로 정렬과 병합에서 같은 기준을 씁니다.
 
@@ -1004,7 +1014,7 @@ python -c "from dataclasses import replace; from budget_app.models import Transa
 
 **핵심 답변**　“수정과 삭제는 같은 폴더의 잠금을 잡고 ID를 확인한 뒤, 대상 행을 제외한 결과를 임시 파일에 씁니다. 수정할 때는 같은 ID의 수정본을 정렬 위치에 다시 넣습니다. 쓰기와 동기화가 끝난 뒤에만 `os.replace()`를 호출하므로 그 전에 실패하면 원본이 보존됩니다. 잠금은 두 명령이 서로의 갱신을 덮어쓰는 일을 막습니다.”
 
-**자동 시연**　`python demo.py 2-3 --step` · [이 문항의 시연 코드](../demo.py#L301)
+**자동 시연**　`python demo.py 2-3 --step` · [이 문항의 시연 코드](../demo.py#L302)
 
 **명령이 세션에 진입하는 곳**　수정과 삭제 모두 같은 데이터 폴더의 세션에 들어갑니다. 이때 with 블록 안의 핸들러는 세션 준비가 끝난 뒤 실행됩니다.
 
@@ -1322,7 +1332,7 @@ def rewrite(self, additions: Iterable[Transaction] = (), *, remove_id: str | Non
 
 </details>
 
-**자동 시연**　`python demo.py 3-1 --step` · [이 문항의 시연 코드](../demo.py#L307)
+**자동 시연**　`python demo.py 3-1 --step` · [이 문항의 시연 코드](../demo.py#L308)
 
 **제너레이터란?**　다음 값을 요청할 때마다 계산을 이어 가는 반복자입니다. Python에서 함수 본문에 `yield`가 있으면 호출할 때 제너레이터 객체가 만들어집니다. 파일을 여는 코드도 첫 값을 요청할 때 실행됩니다. [파일을 여는 위치](../budget_app/storage.py#L37-L46)
 
@@ -1373,7 +1383,7 @@ python -m unittest discover -s tests -k search_combines -v
 
 **핵심 답변**　“예외 처리, 실행 로그, 시간 측정을 데코레이터로 분리했습니다. 세 기능 모두 조회·수정·삭제가 실행되는 앞뒤에서 같은 방식으로 동작해야 합니다. 명령마다 코드를 복사하면 한 곳에서만 실패 로그를 빠뜨리거나 오류가 났는데도 성공 코드를 돌려줄 수 있습니다. 공통 진입점에 한 번 적용해 새 명령도 같은 규칙을 따르게 했습니다.”
 
-**자동 시연**　`python demo.py 3-2 --step` · [이 문항의 시연 코드](../demo.py#L321)
+**자동 시연**　`python demo.py 3-2 --step` · [이 문항의 시연 코드](../demo.py#L324)
 
 **데코레이터란?**　함수를 인자로 받아 그 함수에 동작을 덧붙인 함수를 돌려주는 도구입니다. 이 프로젝트에서 `wrapped`는 원래 함수를 호출하기 앞서 준비 작업을 하고, 호출이 끝나면 결과나 예외를 다음 단계로 전달합니다. `@wraps`는 기존 함수의 이름과 설명을 보존합니다. [로그 함수와 wrapped](../budget_app/diagnostics.py#L12-L25)
 
@@ -1536,7 +1546,7 @@ $LASTEXITCODE
 
 **핵심 답변**　“`amount: int`를 보고 CSV에서 읽은 금액을 계산 전에 정수로 바꿔야 한다는 걸 알았습니다. 실제 식비 두 건으로 확인해 보니 문자열끼리 더하면 `'1500030000'`이 됐고, 정수로 바꿔 더하면 **45,000원**이 나왔습니다. 식비를 검색해 더한 값과 월별 요약에 나온 식비도 모두 45,000원이었습니다.”
 
-**자동 시연**　`python demo.py 3-3 --step` · [이 문항의 시연 코드](../demo.py#L341)
+**자동 시연**　`python demo.py 3-3 --step` · [이 문항의 시연 코드](../demo.py#L344)
 
 **① 어떤 실수를 예방할 수 있나요?**
 
@@ -1573,7 +1583,7 @@ details = TransactionDetails(
 yield Transaction.create(valid_date(row["date"]), details)
 ```
 
-[demo.py · 349–360행](../demo.py#L349-L360)
+[demo.py · 352–363행](../demo.py#L352-L363)
 
 ```python
 source = self.folder / "january.csv"
@@ -1627,7 +1637,7 @@ def summary(self, month: str, top: int) -> MonthlySummary:
             expenses[transaction.category] = expenses.get(transaction.category, 0) + transaction.amount
 ```
 
-[demo.py · 366–373행](../demo.py#L366-L373)
+[demo.py · 369–376행](../demo.py#L369-L376)
 
 ```python
 service = LedgerService(self.files)
@@ -1663,7 +1673,7 @@ def positive_int(value: str, field: str) -> int:
     raise LedgerError(f"{field} 값이 올바르지 않습니다 ({value!r}).", "0보다 큰 정수를 입력하세요. 예: 15000")
 ```
 
-[demo.py · 377–383행](../demo.py#L377-L383)
+[demo.py · 380–386행](../demo.py#L380-L386)
 
 ```python
 for raw in ("0", "-1", "1.5"):
@@ -1703,7 +1713,7 @@ TransactionDetails("expense", "15000", "food")  # 금액 자리에 str 전달
 service.search(criteria)[0]  # Iterator는 인덱스 접근을 보장하지 않음
 ```
 
-실제 시연에서는 [`get_type_hints()`](../demo.py#L349-L360)로 선언을 읽고 실제 값과 대조했습니다. 정적 타입 검사기는 별도로 실행하지 않았습니다.
+실제 시연에서는 [`get_type_hints()`](../demo.py#L352-L363)로 선언을 읽고 실제 값과 대조했습니다. 정적 타입 검사기는 별도로 실행하지 않았습니다.
 
 타입 힌트의 단점은 구현을 바꿀 때 선언도 함께 관리해야 하고, 복잡한 타입은 읽기 힘들다는 점입니다. [진단 모듈](../budget_app/diagnostics.py#L9-L14)은 반복되는 함수 타입에 `Command`라는 이름을 붙여 선언을 짧게 유지합니다.
 
@@ -1802,9 +1812,9 @@ pending.append(Transaction.create(date_value, rule.details, transaction_id))
 | 금액 | `15000` · 정수 | `'15000'` · 문자열 |
 | 태그 | `["meal", "weekdays"]` · 두 항목 | `'meal,weekdays'` · 한 셀 |
 
-**실행 결과**　CSV에서 읽은 [금액을 정수로 바꾸고](../budget_app/models.py#L38-L46) [태그를 쉼표로 나누자](../budget_app/models.py#L65-L67) JSONL과 금액·태그·메모가 모두 일치했습니다. JSONL도 [값을 검증하고 태그 배열을 튜플로 변환](../budget_app/models.py#L93-L106)합니다. [같은 거래를 비교한 코드](../demo.py#L386-L406)
+**실행 결과**　CSV에서 읽은 [금액을 정수로 바꾸고](../budget_app/models.py#L38-L46) [태그를 쉼표로 나누자](../budget_app/models.py#L65-L67) JSONL과 금액·태그·메모가 모두 일치했습니다. JSONL도 [값을 검증하고 태그 배열을 튜플로 변환](../budget_app/models.py#L93-L106)합니다. [같은 거래를 비교한 코드](../demo.py#L389-L409)
 
-**자동 시연**　`python demo.py 4-1 --step` · [이 문항의 시연 코드](../demo.py#L386)
+**자동 시연**　`python demo.py 4-1 --step` · [이 문항의 시연 코드](../demo.py#L389)
 
 <details>
 <summary>코드 보기 · JSONL 저장과 CSV 내보내기, 태그 복원</summary>
@@ -1975,7 +1985,7 @@ class EarlyStopLedger(LedgerService):
 
 **다음에 개선한다면** 자주 찾는 조건에 맞는 인덱스를 검토하겠습니다. 월별 인덱스는 해당 월의 첫 거래 위치를 기록해 앞부분을 건너뜁니다. 카테고리 인덱스는 식비처럼 같은 분류의 거래 위치를 모아 둡니다. 둘 다 현재 구현에는 없으며 파일을 교체할 때 위치 정보도 갱신해야 합니다.
 
-**자동 시연**　`python demo.py 4-2 --step` · [이 문항의 시연 코드](../demo.py#L409)
+**자동 시연**　`python demo.py 4-2 --step` · [이 문항의 시연 코드](../demo.py#L412)
 
 <details>
 <summary>CSV 가져오기 · 1,024건은 무엇이고 왜 제너레이터와 함께 쓰나요?</summary>
@@ -2116,9 +2126,9 @@ python -m unittest tools.test_compare_performance
 
 **핵심 답변**　“부분 성공을 허용하지 않습니다. 한 행이라도 잘못되면 이번 가져오기 전체를 취소하고 기존 가계부를 그대로 유지합니다. 첫 오류의 위치와 원인, 해결 방법을 화면에 표시하고 종료 코드 1을 반환합니다.”
 
-**자동 시연**　`python demo.py 4-3 --step` · [시연 코드](../demo.py#L432-L444)
+**자동 시연**　`python demo.py 4-3 --step` · [시연 코드](../demo.py#L435-L447)
 
-| [시연 CSV](../demo.py#L433-L435) | 처리 결과 |
+| [시연 CSV](../demo.py#L436-L438) | 처리 결과 |
 | --- | --- |
 | 1행 · 헤더 | 필수 열 확인 |
 | 2행 · 식비 500원 | 검증 통과. 아직 가계부에 반영되지 않음 |
@@ -2291,12 +2301,12 @@ def handle_errors(function: Callable[P, int]) -> Callable[P, int]:
 
 **④ 원본이 그대로라는 걸 어떻게 확인했나요?**
 
-[데모](../demo.py#L432-L444)에서 가져오기 전후의 SHA-256이 일치했습니다. [자동 테스트](../tests/test_cli.py#L218-L229)에서는 정렬 묶음을 1건으로 줄여 2행을 임시 파일에 쓴 다음 3행에서 실패하게 했습니다. 원본 파일을 바이트 단위로 비교하고 임시 폴더가 사라진 것까지 확인했습니다.
+[데모](../demo.py#L435-L447)에서 가져오기 전후의 SHA-256이 일치했습니다. [자동 테스트](../tests/test_cli.py#L218-L229)에서는 정렬 묶음을 1건으로 줄여 2행을 임시 파일에 쓴 다음 3행에서 실패하게 했습니다. 원본 파일을 바이트 단위로 비교하고 임시 폴더가 사라진 것까지 확인했습니다.
 
 <details>
 <summary>검증 코드 보기 · 데모의 해시 비교와 테스트의 원본·임시 폴더 검사</summary>
 
-[demo.py · 432–444행](../demo.py#L432-L444)
+[demo.py · 435–447행](../demo.py#L435-L447)
 
 ```python
 def q4_3(self):
@@ -2361,7 +2371,7 @@ python -m unittest discover -s tests -k bad_csv_rolls_back -v
 
 **핵심 답변**　“`backup`으로 같은 시점의 JSONL 4개를 UTC 시각이 붙은 ZIP에 저장합니다. 복구할 때는 빈 폴더에 풀고 그 폴더를 `--data-dir`로 지정합니다. 시연에서는 파일 4개와 1월 예산 500,000원을 확인했습니다.”
 
-**자동 시연**　`python demo.py 5-1 --step` · [이 문항의 시연 코드](../demo.py#L446)
+**자동 시연**　`python demo.py 5-1 --step` · [이 문항의 시연 코드](../demo.py#L449)
 
 **백업 중 잠금**　백업도 공통 세션 안에서 실행하므로 파일 네 개를 읽는 동안 같은 폴더의 다른 CLI 쓰기를 막습니다.
 
@@ -2432,7 +2442,7 @@ python -m budget_app --data-dir $copy budget get --month 2024-01
 | `recurring apply --month 2024-02` | 31일이 없어 윤년의 말일인 29일에 거래 1건 생성 | 150,000원 |
 | 같은 달에 한 번 더 적용 | 기존 거래 1건을 발견하고 추가 생성은 건너뜀 | 150,000원 |
 
-**자동 시연**　`python demo.py 5-2 --step` · [이 문항의 시연 코드](../demo.py#L466)
+**자동 시연**　`python demo.py 5-2 --step` · [이 문항의 시연 코드](../demo.py#L469)
 
 **월별 고유 ID 계산**　달력에서 말일을 얻고 규칙 ID와 대상 월을 조합합니다. 같은 입력에는 같은 UUID가 만들어집니다.
 
@@ -2491,7 +2501,7 @@ python -m unittest discover -s tests -k recurring_last_day -v
 
 **핵심 답변**　“한글처럼 넓은 문자의 표시 폭을 두 칸으로 계산해 부족한 만큼 공백을 채웁니다. 금액은 오른쪽에 맞춰 30,000원과 3,000,000원처럼 자릿수가 달라도 끝자리가 같은 열에 오도록 했습니다.”
 
-**자동 시연**　`python demo.py 5-3 --step` · [이 문항의 시연 코드](../demo.py#L484)
+**자동 시연**　`python demo.py 5-3 --step` · [이 문항의 시연 코드](../demo.py#L487)
 
 **표시 폭 계산**　한글처럼 폭이 넓은 문자는 두 칸으로 세고 결합 부호 중 Mn과 Me는 폭을 더하지 않습니다.
 
@@ -2559,7 +2569,7 @@ python @ledger list --limit 3
 
 **핵심 답변**　“같은 폴더의 임시 파일에 쓰기를 마친 뒤 os.replace로 원본을 교체합니다. 교체가 실패했을 때 원본이 보존되는지는 권한 오류를 강제로 발생시켜 검증했습니다.”
 
-**자동 시연**　`python demo.py 5-4 --step` · [이 문항의 시연 코드](../demo.py#L494)
+**자동 시연**　`python demo.py 5-4 --step` · [이 문항의 시연 코드](../demo.py#L497)
 
 **실제 교체 지점**　임시 경로에 결과를 완성한 뒤 os.replace가 원본 경로를 교체합니다. 교체가 실패해도 finally가 실행됩니다.
 

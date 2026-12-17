@@ -1,4 +1,4 @@
-"""Peer review demo. One independent sandbox per question, in document order."""
+"""Peer review demo. Keep each run and question in its own demo-data folder."""
 import argparse
 import csv
 import hashlib
@@ -11,7 +11,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 from statistics import median
-from tempfile import TemporaryDirectory
+from datetime import datetime
 from typing import get_type_hints
 from zipfile import ZipFile
 
@@ -29,24 +29,25 @@ def check(ok: bool, message: str) -> None:
         raise RuntimeError(message)
 
 
-def seed(folder: Path) -> None:
+def seed(folder: Path, *, import_sample: bool = True) -> None:
     files = DataFiles(folder)
     with files.session():
         service = LedgerService(files)
         for name in ("food", "transport", "rent", "salary"):
             service.add_category(name)
-        check(service.import_csv(SAMPLE) == 5, "샘플 준비 실패")
+        if import_sample:
+            check(service.import_csv(SAMPLE) == 5, "샘플 준비 실패")
         service.set_budget("2024-01", 500000)
 
 
 class Demo:
-    def __init__(self, folder: Path, template: Path, step: bool, key: str):
+    def __init__(self, folder: Path, step: bool, key: str):
         self.key = key
         self.step = step
         self.number = 0
         self.folder = folder
         self.data = folder / "ledger"
-        shutil.copytree(template, self.data)
+        seed(self.data, import_sample=key != "1-1")
         self.files = DataFiles(self.data)
         self.tx = self.files.transactions
         shutil.copyfile(SAMPLE, folder / "january.csv")
@@ -148,7 +149,6 @@ class Demo:
 
     def q1_1(self):
         print("빈 거래 파일에서 시작해 8개 명령을 실행합니다. 추가한 간식비는 삭제합니다.")
-        self.tx.write_bytes(b"")
         self.run(
             "CSV 가져오기", "1월 샘플 5건이 모두 등록되는지 확인합니다.",
             "import --from january.csv", expected="imported=5")
@@ -185,7 +185,7 @@ class Demo:
         return "추가 → 4,500원 수정 → 삭제 후 원래 5건 · 1월 지출 215,000원 · 기간 내보내기 2건"
 
     def q1_2(self):
-        print("각 명령은 새 프로세스에서 같은 임시 폴더를 엽니다.")
+        print("각 명령은 새 프로세스에서 같은 시연 폴더를 엽니다.")
         self.action("Python · 저장 파일 확인", 'sorted(data.glob("*.jsonl"))')
         files = sorted(self.data.glob("*.jsonl"))
         for path in files:
@@ -240,14 +240,15 @@ class Demo:
         print(text)
         check(text.startswith("date,type,category,amount,memo,tags\n"), "CSV 헤더")
         old = json.loads(self.tx.read_text(encoding="utf-8").splitlines()[1])
-        self.tx.write_bytes(b"")
+        imported = self.folder / "imported"
+        seed(imported, import_sample=False)
         self.run(
-            "CSV 다시 가져오기", "빈 거래 파일에 방금 저장한 한 건을 등록합니다.",
-            "import --from lunch.csv", expected="imported=1")
+            "CSV 다시 가져오기", "원본 5건은 유지하고 imported 폴더에 한 건을 등록합니다.",
+            "import --from lunch.csv", expected="imported=1", store=imported)
         self.run(
             "왕복 결과 비교", "가져온 거래의 메모와 태그가 원래 값과 같아야 합니다.",
-            "list", expected="점심, 음료 포함")
-        new = json.loads(self.tx.read_text(encoding="utf-8"))
+            "list", expected="점심, 음료 포함", store=imported)
+        new = json.loads(DataFiles(imported).transactions.read_text(encoding="utf-8"))
         check(old["id"] != new["id"] and all(old[k] == new[k] for k in
               ("date", "type", "category", "amount", "memo", "tags")), "CSV 왕복")
         return "UTF-8 6열 · 쉼표가 포함된 메모와 태그 두 개 보존 · 새 ID 발급"
@@ -306,15 +307,17 @@ class Demo:
 
     def q3_1(self):
         print("목록과 검색은 이미 최신순인 JSONL에서 거래를 한 건씩 받습니다. 조회 중 정렬하지 않습니다.")
-        print("둘째 행을 일부러 손상시킵니다. 한도 1과 2에서 어디까지 읽는지 비교하세요.")
+        print("broken 폴더의 복사본에서 둘째 행을 손상시킵니다. 한도 1과 2에서 어디까지 읽는지 비교하세요.")
         first = self.tx.read_bytes().splitlines()[0]
-        self.tx.write_bytes(first + b"\nbroken\n")
+        broken = self.folder / "broken"
+        shutil.copytree(self.data, broken)
+        DataFiles(broken).transactions.write_bytes(first + b"\nbroken\n")
         self.run(
             "첫 행만 읽기", "한도가 1이면 손상된 둘째 행을 읽기 전에 멈춥니다.",
-            "list --limit 1", expected="30,000")
+            "list --limit 1", expected="30,000", store=broken)
         self.run(
             "둘째 행까지 읽기", "한도를 2로 늘려 손상된 행의 오류를 확인합니다.",
-            "list --limit 2", error=True)
+            "list --limit 2", error=True, store=broken)
         self.test("test_search_combines")
         return "yield와 islice로 필요한 만큼만 읽음 · 검색은 일치 행만 전달하며 끝까지 읽을 수 있음"
 
@@ -519,10 +522,9 @@ def walkthrough(folder: Path, start: str, step: bool) -> None:
     keys = list(questions)
     check(keys == [f"{i}-{j}" for i, n in enumerate((7, 3, 3, 3, 4), 1)
                    for j in range(1, n + 1)], "문서와 데모의 평가 문항 구성을 확인하세요.")
-    template = folder / "template"
-    seed(template)
+    visits: dict[str, int] = {}
     print("용돈 기입장 동료평가 · 필수 16문항 + 보너스 4문항")
-    print("문항마다 새 임시 폴더에서 실행합니다. ledger는 시연 원본, restored는 복원본입니다.")
+    print(f"[저장 위치] {folder}\n종료 후에도 문항별 폴더에 파일이 남습니다.")
     print("1 기능  |  2 설계  |  3 Python  |  4 선택과 성능  |  5 보너스")
     check(start in keys, "시작 문항을 확인하세요. 예시 · python demo.py 3-1")
     index = keys.index(start)
@@ -530,9 +532,14 @@ def walkthrough(folder: Path, start: str, step: bool) -> None:
         key = keys[index]
         group = "보너스" if key.startswith("5-") else "필수"
         print(f"\n{'=' * 72}\n[{index + 1:02d}/20 · {group}] {key}. {questions[key]}\n{'=' * 72}", flush=True)
-        with TemporaryDirectory(dir=folder) as sandbox:
-            demo = Demo(Path(sandbox), template, step, key)
-            result = getattr(demo, "q" + key.replace("-", "_"))()
+        visits[key] = visits.get(key, 0) + 1
+        name = key if visits[key] == 1 else f"{key}-repeat-{visits[key]}"
+        question = folder / name
+        question.mkdir()
+        print(f"[문항 폴더] {question.relative_to(ROOT)}")
+        demo = Demo(question, step, key)
+        result = getattr(demo, "q" + key.replace("-", "_"))()
+        print(f"\n[파일 보관] {question}  ·  JSONL은 ledger 폴더에 있습니다.")
         print(f"\n[문항 {key} 확인 결과]\n  {result}")
         next_label = f"다음 {keys[index + 1]}" if index + 1 < len(keys) else "마치기"
         while True:
@@ -563,8 +570,9 @@ if __name__ == "__main__":
     parser.add_argument("--step", action="store_true", help="같은 문항 안에서도 실행마다 Enter로 진행")
     options = parser.parse_args()
     try:
-        with TemporaryDirectory(prefix="ledger-demo-") as temp:
-            walkthrough(Path(temp), options.start, options.step)
+        run_folder = ROOT / "demo-data" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        run_folder.mkdir(parents=True)
+        walkthrough(run_folder, options.start, options.step)
     except (KeyboardInterrupt, EOFError):
         print("\n시연을 종료합니다.")
     except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
