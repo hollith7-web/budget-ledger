@@ -2,6 +2,27 @@
 
 [프로젝트 README](../README.md)에서 설치 조건, 전체 명령 예시, 저장 형식과 CSV 스키마를 확인할 수 있습니다. 이 문서는 평가자가 기능을 재현하고, 구현자가 코드와 설계 선택을 설명할 때 사용합니다.
 
+## 데모 실행법
+
+**발표용 PC에서 바로 실행하기** · PowerShell을 열고 아래 두 줄을 함께 붙여넣습니다. 첫 줄의 `cd`는 `demo.py`가 있는 폴더로 이동하고, 두 번째 줄은 15단계 시연을 시작합니다.
+
+```powershell
+cd "$HOME\Documents\Codex\2026-12-08\new-chat-2\outputs\budget-ledger"
+python demo.py
+```
+
+**다른 PC에서 처음 실행하기** · Git과 Python 3.10 이상이 설치되어 있다면 저장소를 받을 위치에서 다음 명령을 실행합니다. 이미 내려받았다면 첫 줄을 건너뛰고 `cd` 뒤에 실제 저장소 경로를 지정합니다.
+
+```powershell
+git clone https://github.com/hollith7-web/budget-ledger.git
+cd budget-ledger
+python demo.py
+```
+
+Windows에서는 [`demo.cmd`](../demo.cmd)를 더블클릭해도 됩니다. **Enter**로 다음 단계, **Q 입력 후 Enter**로 중간 종료합니다. 마지막에는 **Enter**로 끝내거나 **B 입력 후 Enter**로 10만 건 성능 비교를 실행합니다. 시연 데이터는 임시 폴더에서만 사용합니다.
+
+[15단계 순서와 문항별 실행법 보기](evaluation-answers.md#데모-실행법)
+
 ## 요구사항별 확인 기준
 
 | 요구사항 | 평가자가 확인할 동작 |

@@ -10,7 +10,18 @@
 
 Windows에서는 저장소 폴더의 [`demo.cmd`](demo.cmd)를 더블클릭하세요. 터미널에서는 저장소 루트에서 [`demo.py`](demo.py)를 실행합니다. Python 3.10 이상이 필요합니다.
 
+**발표용 PC에서 바로 실행하기** · PowerShell을 열고 아래 두 줄을 함께 붙여넣습니다. 첫 줄의 `cd`는 `demo.py`가 있는 폴더로 이동하고, 두 번째 줄은 15단계 시연을 시작합니다.
+
 ```powershell
+cd "$HOME\Documents\Codex\2026-12-08\new-chat-2\outputs\budget-ledger"
+python demo.py
+```
+
+**다른 PC에서 처음 실행하기** · Git과 Python 3.10 이상이 설치되어 있다면 저장소를 받을 위치에서 다음 명령을 실행합니다. 이미 내려받았다면 첫 줄을 건너뛰고 `cd` 뒤에 실제 저장소 경로를 지정합니다.
+
+```powershell
+git clone https://github.com/hollith7-web/budget-ledger.git
+cd budget-ledger
 python demo.py
 ```
 
