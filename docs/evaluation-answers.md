@@ -13,30 +13,38 @@
 | 특정 문항부터 시작 | `python demo.py 4-3 --step` · 번호를 바꿔 사용 |
 | 저장된 JSONL·CSV·ZIP 확인 | `explorer.exe .\demo-data` |
 
-**직접 실행할 때** [데모 준비 명령](#문항별로-직접-실행하기)을 한 번 실행한 뒤 같은 PowerShell 창에서 아래 예시를 골라 사용합니다. `@ledger`에는 `-m budget_app --data-dir $demo`가 들어 있어 개인 가계부와 분리됩니다. `TX-실제ID`와 `RC-실제ID`는 목록에 표시된 전체 ID로 바꾸세요.
+**직접 실행할 때**　저장소 루트에서 `python -m budget_app` 뒤에 원하는 명령을 붙입니다. 변수 선언은 필요 없습니다.
+
+| 사용 목적 | 같은 목록 조회 명령의 차이 |
+| --- | --- |
+| 기본 가계부 `data/` 조회 | `python -m budget_app list` |
+| 별도 폴더 `demo-data/practice/` 조회 | `python -m budget_app --data-dir demo-data/practice list` |
+| [문항별 실습 준비](#문항별로-직접-실행하기) 후 샘플 조회 | `python @ledger list`는 `python -m budget_app --data-dir "$demo" list`와 같습니다. |
+
+**아래 표의 명령은 기본 가계부에 적용됩니다.** 실습용으로 분리하려면 모든 명령에 같은 `--data-dir`을 명령명 앞에 넣으세요. 새 폴더에서 거래를 추가하려면 먼저 `category add`로 카테고리를 등록하세요. `TX-실제ID`와 `RC-실제ID`는 각각 `list`와 `recurring list`에 표시된 전체 ID로 바꿔 사용합니다.
 
 ### 가계부 명령 18개
 
-| 평가 문항 | 기능 | 실행 예시 |
+| 평가 문항 | 기능 | 기본 명령어 |
 | --- | --- | --- |
-| 1-1 | 거래 추가 · 날짜, 유형, 카테고리, 금액, 메모, 태그 입력 | `python @ledger add` |
-| 1-1, 3-1 | 최신 거래 3건 조회 · 기본 20건 | `python @ledger list --limit 3` |
-| 1-1, 3-1 | 식비 중 점심 메모와 meal 태그가 있는 거래 검색 | `python @ledger search --category food --q 점심 --tag meal` |
-| 1-1, 2-3 | 거래 금액 수정 | `python @ledger update --id TX-실제ID --amount 4500` |
-| 1-1, 2-3 | 거래 삭제 | `python @ledger delete --id TX-실제ID` |
-| 1-4 | 월별 수입·지출·예산과 지출 상위 3개 · 기본 5개 | `python @ledger summary --month 2024-01 --top 3` |
-| 1-3 | 카테고리 추가 · 이름 입력 | `python @ledger category add` |
-| 1-2, 1-3 | 카테고리 목록 | `python @ledger category list` |
-| 1-3 | 미사용 카테고리 삭제 · 이름 입력 | `python @ledger category remove` |
-| 1-4 | 월 예산 설정 또는 변경 | `python @ledger budget set --month 2024-01 --amount 200000` |
-| 1-2, 1-4 | 저장한 예산 조회 | `python @ledger budget get --month 2024-01` |
-| 1-5, 4-3 | CSV 가져오기 · 샘플 준비 시 이미 실행됨 | `python @ledger import --from examples/january.csv` |
-| 1-5, 4-1 | 1월 거래를 시연 폴더에 내보내기 | `python @ledger export --month 2024-01 --out "$demo/january-out.csv"` |
-| 5-1 | JSONL 4개를 ZIP으로 백업 | `python @ledger backup` |
-| 5-2 | 반복 규칙 등록 · 매월 일자와 거래 내용 입력 | `python @ledger recurring add` |
-| 5-2 | 반복 규칙과 ID 조회 | `python @ledger recurring list` |
-| 5-2 | 지정한 달의 반복 거래 생성 | `python @ledger recurring apply --month 2024-02` |
-| 5-2 | 반복 규칙 삭제 | `python @ledger recurring remove --id RC-실제ID` |
+| 1-1 | 거래 추가 · 날짜, 유형, 카테고리, 금액, 메모, 태그 입력 | `python -m budget_app add` |
+| 1-1, 3-1 | 최신 거래 3건 조회 · 기본 20건 | `python -m budget_app list --limit 3` |
+| 1-1, 3-1 | 식비 중 점심 메모와 meal 태그가 있는 거래 검색 | `python -m budget_app search --category food --q 점심 --tag meal` |
+| 1-1, 2-3 | 거래 금액 수정 | `python -m budget_app update --id TX-실제ID --amount 4500` |
+| 1-1, 2-3 | 거래 삭제 | `python -m budget_app delete --id TX-실제ID` |
+| 1-4 | 월별 수입·지출·예산과 지출 상위 3개 · 기본 5개 | `python -m budget_app summary --month 2024-01 --top 3` |
+| 1-3 | 카테고리 추가 · 이름 입력 | `python -m budget_app category add` |
+| 1-2, 1-3 | 카테고리 목록 | `python -m budget_app category list` |
+| 1-3 | 미사용 카테고리 삭제 · 이름 입력 | `python -m budget_app category remove` |
+| 1-4 | 월 예산 설정 또는 변경 | `python -m budget_app budget set --month 2024-01 --amount 200000` |
+| 1-2, 1-4 | 저장한 예산 조회 | `python -m budget_app budget get --month 2024-01` |
+| 1-5, 4-3 | 샘플 CSV 가져오기 · food, transport, rent, salary 등록 필요 | `python -m budget_app import --from examples/january.csv` |
+| 1-5, 4-1 | 1월 거래를 현재 폴더에 내보내기 | `python -m budget_app export --month 2024-01 --out january-out.csv` |
+| 5-1 | JSONL 4개를 ZIP으로 백업 | `python -m budget_app backup` |
+| 5-2 | 반복 규칙 등록 · 매월 일자와 거래 내용 입력 | `python -m budget_app recurring add` |
+| 5-2 | 반복 규칙과 ID 조회 | `python -m budget_app recurring list` |
+| 5-2 | 지정한 달의 반복 거래 생성 | `python -m budget_app recurring apply --month 2024-02` |
+| 5-2 | 반복 규칙 삭제 | `python -m budget_app recurring remove --id RC-실제ID` |
 
 > **시연 주의**　위 표는 순서대로 전부 실행하는 스크립트가 아닙니다. 같은 CSV를 다시 가져오면 새 ID가 발급되어 거래가 중복됩니다. 수정·삭제는 직접 추가한 거래의 ID로 시연하세요.
 
@@ -49,9 +57,9 @@
 - **입력 형식**　날짜는 `YYYY-MM-DD`, 월은 `YYYY-MM`, 유형은 `income` 또는 `expense`, 금액은 양의 정수입니다. 카테고리는 미리 등록하고 태그는 쉼표로 구분합니다.
 
 ```powershell
-python @ledger search --from 2024-01-15 --to 2024-01-30 --type expense
-python @ledger update --id TX-실제ID --date 2024-01-16 --type expense --category food --memo "점심 식사" --tags "meal,weekdays"
-python @ledger export --from 2024-01-15 --to 2024-01-30 --out "$demo/range.csv"
+python -m budget_app search --from 2024-01-15 --to 2024-01-30 --type expense
+python -m budget_app update --id TX-실제ID --date 2024-01-16 --type expense --category food --memo "점심 식사" --tags "meal,weekdays"
+python -m budget_app export --from 2024-01-15 --to 2024-01-30 --out range.csv
 ```
 
 </details>
@@ -63,9 +71,9 @@ python @ledger export --from 2024-01-15 --to 2024-01-30 --out "$demo/range.csv"
 | --- | --- |
 | 전체 도움말 | `python -m budget_app --help` |
 | 명령별 도움말 | `python -m budget_app search --help` |
-| 저장 폴더 직접 지정 · 생략 시 기본값은 `data/` | `python -m budget_app --data-dir "$demo" list` |
-| 3-2 실행 로그와 경과 시간 | `python @ledger --debug list --limit 1` |
-| 1-6 의도적으로 입력 오류 발생 | `python @ledger list --limit 0` |
+| 저장 폴더 직접 지정 · 생략 시 기본값은 `data/` | `python -m budget_app --data-dir demo-data/practice list` |
+| 3-2 실행 로그와 경과 시간 | `python -m budget_app --debug list --limit 1` |
+| 1-6 의도적으로 입력 오류 발생 | `python -m budget_app list --limit 0` |
 | 1-7 직전 종료 코드 확인 · 성공 0, 오류 1, Ctrl+C 130 | `$LASTEXITCODE` |
 | CLI 테스트 17개 | `python -m unittest discover -s tests -v` |
 | 성능 실험 검증 테스트 3개 | `python -m unittest tools.test_compare_performance -v` |
