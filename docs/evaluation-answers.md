@@ -1257,6 +1257,60 @@ def test_interactive_and_csv_fields_match(self):
 
 **2-1과 어떻게 다른가요?**　2-1은 관련 코드를 어느 파일에 모았는지 묻습니다. 2-2는 그 안의 객체가 무엇을 알고 어디까지 결정하는지 묻습니다. 예를 들어 같은 [service.py](../budget_app/service.py)에 있어도 `LedgerService`는 거래를 모으고 `MonthlySummary`는 집계된 숫자로 사용률을 계산합니다.
 
+#### 앱 클래스 14개 한눈에 보기
+
+클래스 이름을 누르면 선언 위치로, 파일 이름을 누르면 파일 전체로 이동합니다.
+
+**입력과 오류 처리**
+
+| 클래스 · 선언 위치 | 맡은 일 | 사용 예 |
+| --- | --- | --- |
+| [`Parser`](../budget_app/cli.py#L52) · [cli.py](../budget_app/cli.py) | 명령과 옵션을 해석하고 잘못된 사용법을 앱의 오류 형식으로 바꿉니다. | 없는 옵션을 쓰면 도움말을 안내합니다. |
+| [`LedgerError`](../budget_app/models.py#L14) · [models.py](../budget_app/models.py) | 실패 원인과 해결 힌트를 함께 담는 예외입니다. | 거래 ID가 없으면 목록에서 ID를 확인하라는 힌트를 전달합니다. |
+
+**거래와 반복 규칙**
+
+| 클래스 · 선언 위치 | 맡은 일 | 사용 예 |
+| --- | --- | --- |
+| [`TransactionDetails`](../budget_app/models.py#L104) · [models.py](../budget_app/models.py) | 거래에 공통으로 필요한 값과 검증 규칙을 담습니다. | 식비 지출 15,000원과 메모, 태그를 담습니다. |
+| [`Transaction`](../budget_app/models.py#L147) · [models.py](../budget_app/models.py) | 거래 내용에 ID·거래일·등록 시각을 붙이고 정렬 기준을 제공합니다. | 같은 날 같은 금액을 두 번 결제해도 ID로 구별합니다. |
+| [`RecurringRule`](../budget_app/models.py#L178) · [models.py](../budget_app/models.py) | 매달 적용할 일자와 거래 내용을 묶어 둡니다. | 매월 15일에 적용할 구독료 규칙을 보관합니다. |
+
+**검색과 월별 요약**
+
+| 클래스 · 선언 위치 | 맡은 일 | 사용 예 |
+| --- | --- | --- |
+| [`DateWindow`](../budget_app/models.py#L199) · [models.py](../budget_app/models.py) | 날짜가 지정한 월 또는 시작일·종료일 범위에 드는지 검사합니다. | 1월 31일은 1월 조회에 포함하고 2월 1일은 제외합니다. |
+| [`TransactionFilter`](../budget_app/models.py#L213) · [models.py](../budget_app/models.py) | 기간·카테고리·유형·메모·태그 중 지정한 조건을 모두 만족하는지 검사합니다. | 1월 식비 중 메모에 ‘점심’이 있는 거래를 고릅니다. |
+| [`LedgerService`](../budget_app/service.py#L50) · [service.py](../budget_app/service.py) | 여러 자료를 조회해 업무 규칙을 적용하고 저장소에 변경을 요청합니다. | 거래나 반복 규칙에서 쓰는 카테고리의 삭제를 막습니다. |
+| [`MonthlySummary`](../budget_app/service.py#L28) · [service.py](../budget_app/service.py) | 월별 집계 결과를 담고 잔액·예산 사용률·초과액을 계산합니다. | 예산 10,000원에 지출 12,000원이면 사용률 120%, 초과액 2,000원입니다. |
+
+**데이터 폴더와 저장소**
+
+| 클래스 · 선언 위치 | 맡은 일 | 사용 예 |
+| --- | --- | --- |
+| [`DataFiles`](../budget_app/storage.py#L80) · [storage.py](../budget_app/storage.py) | 파일 경로와 폴더 잠금을 관리하고 누락된 파일을 만듭니다. | 빈 폴더에서 처음 실행하면 JSONL 4개를 준비합니다. |
+| [`TransactionRepository`](../budget_app/storage.py#L136) · [storage.py](../budget_app/storage.py) | 거래를 최신순으로 읽고 ID로 찾거나 거래 파일을 다시 씁니다. | 수정 전 행을 빼고 수정본을 새 날짜 순서에 맞춰 넣습니다. |
+| [`CategoryRepository`](../budget_app/storage.py#L204) · [storage.py](../budget_app/storage.py) | 등록된 카테고리 이름을 읽고 저장합니다. | 다시 실행해도 추가한 식비 카테고리가 목록에 나옵니다. |
+| [`BudgetRepository`](../budget_app/storage.py#L215) · [storage.py](../budget_app/storage.py) | 월별 예산을 조회하고 설정합니다. | 1월 예산만 바꾸고 2월 예산은 유지합니다. |
+| [`RecurringRepository`](../budget_app/storage.py#L234) · [storage.py](../budget_app/storage.py) | 반복 규칙 목록을 읽고 저장합니다. | 다음 실행에도 매월 15일 구독료 규칙을 불러옵니다. |
+
+**검색 예시**　‘1월 식비 중 점심’을 찾을 때 [`LedgerService.search()`](../budget_app/service.py#L111-L116)가 [거래 저장소](../budget_app/storage.py#L140-L147)에서 한 건씩 받습니다. [`TransactionFilter.matches()`](../budget_app/models.py#L220)는 [`DateWindow.contains()`](../budget_app/models.py#L204-L209)에 1월인지 묻고, 카테고리와 메모까지 일치한 거래만 서비스가 전달합니다.
+
+<details>
+<summary>데모·성능 실험·테스트에 쓰는 보조 클래스 6개</summary>
+
+| 클래스 · 선언 위치 | 맡은 일 | 사용 예 |
+| --- | --- | --- |
+| [`Demo`](../demo.py#L43) · [demo.py](../demo.py) | 동료평가 문항별 시연을 진행하고 결과를 확인합니다. | 2-2에서 거래를 수정한 뒤 파일을 다시 열어 확인합니다. |
+| [`EarlyStopLedger`](../tools/compare_performance.py#L26) · [compare_performance.py](../tools/compare_performance.py) | 최신순 파일에서 조회 시작일보다 오래된 거래를 만나면 읽기를 멈추는 실험용 서비스입니다. | 12월만 조회하면 11월 거래에서 멈춥니다. 기본 앱에는 적용하지 않았습니다. |
+| [`Counters`](../tools/compare_performance.py#L48) · [compare_performance.py](../tools/compare_performance.py) | Windows의 메모리 측정값을 받는 함수 내부 자료 구조입니다. | 성능 실험에서 최대 메모리 사용량을 구합니다. |
+| [`LedgerCliTests`](../tests/test_cli.py#L25) · [test_cli.py](../tests/test_cli.py) | 실제 CLI 명령의 출력과 종료 코드, 파일 상태를 검사합니다. | 잘못된 입력 후 기존 파일이 유지되는지 확인합니다. |
+| [`ServiceTests`](../tests/test_service.py#L17) · [test_service.py](../tests/test_service.py) | 모델과 서비스를 직접 호출해 업무 규칙을 검사합니다. | 0원 예산을 거부하고 이전 예산을 보존하는지 확인합니다. |
+| [`ExperimentTests`](../tools/test_compare_performance.py#L13) · [test_compare_performance.py](../tools/test_compare_performance.py) | 성능 실험의 결과와 조기 종료의 한계를 검사합니다. | 읽지 않은 뒷부분의 손상을 감지하지 못하는 경우를 확인합니다. |
+
+</details>
+
 #### 거래 한 건을 저장할 때 누가 무엇을 판단하나요?
 
 | 상황 | 판단에 필요한 정보 | 담당 클래스와 결과 |
