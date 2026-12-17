@@ -1,4 +1,5 @@
 """Peer review demo. One independent sandbox per question, in document order."""
+import argparse
 import csv
 import hashlib
 import json
@@ -39,8 +40,9 @@ def seed(folder: Path) -> None:
 
 
 class Demo:
-    def __init__(self, folder: Path, template: Path):
-        self.compact = False
+    def __init__(self, folder: Path, template: Path, step: bool):
+        self.step = step
+        self.number = 0
         self.folder = folder
         self.data = folder / "ledger"
         shutil.copytree(template, self.data)
@@ -48,50 +50,50 @@ class Demo:
         self.tx = self.files.transactions
         shutil.copyfile(SAMPLE, folder / "january.csv")
 
+    def action(self, title: str, command: str, inputs: str = "") -> None:
+        if self.step and self.number:
+            if input("\n[Enter] 다음 실행  [Q] 종료  ").strip().lower() == "q":
+                raise SystemExit(0)
+        self.number += 1
+        print(f"\n── {self.number:02d} · {title} " + "─" * 36)
+        print(command)
+        if inputs:
+            print("[자동 입력]", inputs.replace("\n", " → "))
+        print("[실행 결과]", flush=True)
+
     def run(self, command: str, answers: str = "", *, expected: str = "",
             error: bool = False, store: Path | None = None) -> str:
-        if not self.compact:
-            print(f"\n> {command}", flush=True)
-        if answers and not self.compact:
-            print("  자동 입력  " + answers.replace("\n", " → "))
+        relative = (store or self.data).relative_to(self.folder)
+        args = ["-m", "budget_app", "--data-dir", str(relative), *command.split()]
+        self.action("명령 실행" + (" · 오류 시연" if error else ""),
+                    "python " + subprocess.list2cmdline(args), answers)
         result = subprocess.run(
-            [sys.executable, "-m", "budget_app", "--data-dir", str(store or self.data), *command.split()],
-            cwd=self.folder, env={**os.environ, "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8"},
-            input=answers + "\n" if answers else "", encoding="utf-8", capture_output=True,
+            [sys.executable, *args], cwd=self.folder,
+            env={**os.environ, "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8"},
+            input=answers + "\n" if answers else "", encoding="utf-8",
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
-        output = result.stdout + result.stderr
-        if self.compact and result.returncode == 0:
-            rows = [line.split(" | ") for line in output.splitlines() if line.startswith("TX-")]
-            if rows:
-                evidence = ", ".join(f"{r[1]} {r[4].strip()}원" for r in rows)
-            elif command.startswith("summary"):
-                evidence = " · ".join(line for line in output.splitlines()
-                                      if line.startswith(("총 지출", "예산", "[경고]")))
-            else:
-                evidence = output.strip().splitlines()[-1].split("] ")[-1]
-            print(f"  {command.split()[0]:9} {evidence}", flush=True)
-        else:
-            print(output.rstrip())
+        output = result.stdout
+        print(output.rstrip())
+        print(f"[종료 코드] {result.returncode}" + (" · 예상한 오류" if error and result.returncode == 1 else ""))
         check(result.returncode == int(error) and expected in output, f"예상과 다른 결과 · {command}")
         if error:
             check("[오류]" in output and "[힌트]" in output and "Traceback" not in output,
                   "오류 안내 형식을 확인하세요.")
-        if not self.compact:
-            print(f"  종료 코드 {result.returncode}" + (" · 의도한 오류" if error else ""))
         return output
 
     def test(self, name: str) -> None:
-        print(f"\n> python -m unittest discover -s tests -k {name} -v", flush=True)
-        result = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests",
-                                 "-k", name, "-v"], cwd=ROOT, stderr=subprocess.STDOUT,
+        args = ["-m", "unittest", "discover", "-s", "tests", "-k", name, "-v"]
+        self.action("검증 테스트 · 저장소 루트", "python " + " ".join(args))
+        result = subprocess.run([sys.executable, *args], cwd=ROOT, stderr=subprocess.STDOUT,
                                 stdout=subprocess.PIPE, encoding="utf-8",
                                 env={**os.environ, "PYTHONIOENCODING": "utf-8"})
         print(result.stdout.rstrip())
+        print(f"[종료 코드] {result.returncode}")
         check(result.returncode == 0 and "Ran 1 test " in result.stdout, name)
 
     def q1_1(self):
         print("빈 거래 파일에서 시작해 8개 명령을 실행합니다. 추가한 간식비는 삭제합니다.")
-        self.compact = True
         self.tx.write_bytes(b"")
         self.run("import --from january.csv", expected="imported=5")
         saved = self.run("add", "2024-01-31\nexpense\nfood\n3500\n간식\ndemo", expected="id=TX-")
@@ -110,6 +112,7 @@ class Demo:
 
     def q1_2(self):
         print("각 명령은 새 프로세스에서 같은 임시 폴더를 엽니다.")
+        self.action("Python · 저장 파일 확인", 'sorted(data.glob("*.jsonl"))')
         files = sorted(self.data.glob("*.jsonl"))
         for path in files:
             print(path.name, path.stat().st_size, "bytes")
@@ -128,7 +131,6 @@ class Demo:
         return "미사용 practice 삭제 · 거래에서 참조한 food 삭제 차단"
 
     def q1_4(self):
-        self.compact = True
         for amount, rate in [(500000, "43.0%"), (215000, "100.0%"), (200000, "107.5%")]:
             self.run(f"budget set --month 2024-01 --amount {amount}")
             report = self.run("summary --month 2024-01 --top 3", expected=rate)
@@ -137,6 +139,7 @@ class Demo:
 
     def q1_5(self):
         self.run("export --out lunch.csv --from 2024-01-15 --to 2024-01-15", expected="(1건)")
+        self.action("Python · 내보낸 파일 확인", 'Path("lunch.csv").read_text(encoding="utf-8")')
         text = (self.folder / "lunch.csv").read_text(encoding="utf-8")
         print(text)
         check(text.startswith("date,type,category,amount,memo,tags\n"), "CSV 헤더")
@@ -172,6 +175,10 @@ class Demo:
         return "핵심 모듈 6개 · 1월 7일로 수정한 5,000원 거래가 6일 거래보다 먼저 표시됨"
 
     def q2_2(self):
+        self.action("Python · 객체 생성과 수정본 비교",
+                    'details = TransactionDetails("expense", 15000, "food")\n'
+                    'original = Transaction.create("2024-01-15", details)\n'
+                    'edited = replace(original, amount=2500)')
         details = TransactionDetails("expense", 15000, "food")
         original = Transaction.create("2024-01-15", details)
         edited = replace(original, amount=2500)
@@ -209,6 +216,10 @@ class Demo:
         return "실패해도 finally에서 시간을 기록하고 예외를 사용자 안내로 변환"
 
     def q3_3(self):
+        self.action("Python · 타입 선언 조회와 입력 검증",
+                    'get_type_hints(TransactionDetails)["amount"]\n'
+                    'get_type_hints(LedgerService.search)["return"]\n'
+                    'positive_int(value, "금액")', '15000\n0\n-1\n1.5')
         hint = get_type_hints(TransactionDetails)["amount"]
         value = positive_int("15000", "금액")
         print("TransactionDetails.amount 선언", hint)
@@ -226,6 +237,9 @@ class Demo:
 
     def q4_1(self):
         self.run("export --out lunch.csv --from 2024-01-15 --to 2024-01-15")
+        self.action("Python · 동일 거래 비교",
+                    'Path("lunch.csv").read_text(encoding="utf-8")\n'
+                    'next(line for line in tx.read_text(encoding="utf-8").splitlines() if "weekdays" in line)')
         print("CSV · 헤더를 한 번만 쓰고 표에서 열기 쉬움 · 태그 셀 분리 필요")
         print((self.folder / "lunch.csv").read_text(encoding="utf-8"))
         print("JSONL · 필드명이 반복되지만 정수와 배열을 직접 저장")
@@ -235,6 +249,8 @@ class Demo:
         return "내부 저장은 정수·배열·중첩 객체를 보존하는 JSONL, 표 교환은 CSV"
 
     def q4_2(self):
+        self.action("Python · 기존 측정 자료 분석", 'csv.DictReader(f)  # docs/performance-results.csv\n'
+                    'median(float(r[key]) for r in rows if r["variant"] == v)')
         print("저장된 10만 건 실험 결과 · docs/performance-results.csv · 각 4회 중앙값")
         print("현재 실행에서 새로 측정하려면 아래에서 B를 입력하세요.")
         with (ROOT / "docs/performance-results.csv").open(encoding="utf-8", newline="") as f:
@@ -257,6 +273,7 @@ class Demo:
         before = hashlib.sha256(self.tx.read_bytes()).hexdigest()
         self.run("import --from bad.csv", error=True, expected="3행")
         after = hashlib.sha256(self.tx.read_bytes()).hexdigest()
+        print("[원본 검증] hashlib.sha256(tx.read_bytes()).hexdigest()")
         print("저장 전 SHA-256", before, "\n저장 후 SHA-256", after)
         check(before == after, "원본 변경")
         return "첫 오류의 행 번호·원인·힌트 보고 · 전체 취소로 0건 반영 · 수정 후 전체 재시도 가능"
@@ -264,7 +281,11 @@ class Demo:
     def q5_1(self):
         self.run("backup")
         restored = self.folder / "restored"
-        with ZipFile(next((self.data / "backups").glob("*.zip"))) as archive:
+        backup = next((self.data / "backups").glob("*.zip"))
+        self.action("Python · ZIP 복원과 원본 대조",
+                    f'with ZipFile("{backup.relative_to(self.folder).as_posix()}") as archive:\n'
+                    '    archive.extractall("restored")')
+        with ZipFile(backup) as archive:
             archive.extractall(restored)
         for path in self.files.records:
             check(path.read_bytes() == (restored / path.name).read_bytes(), "복원 불일치")
@@ -283,6 +304,7 @@ class Demo:
 
     def q5_3(self):
         rows = self.run("list --limit 3")
+        print('[정렬 검증] display_width(line.split(" | ")[4])')
         widths = [display_width(line.split(" | ")[4]) for line in rows.splitlines() if " | " in line]
         print("헤더와 거래 3건의 금액 칸 표시 폭", widths)
         check(widths == [13] * 4, "표 정렬")
@@ -295,8 +317,11 @@ class Demo:
         item = json.loads(self.tx.read_bytes().splitlines()[0])["id"]
         before = self.tx.read_bytes()
         print("삭제할 ID", item, "\n최종 os.replace 호출에서 강제로 권한 오류를 발생시킵니다.")
+        args = ["--data-dir", str(self.data), "delete", "--id", item]
+        self.action("Python · 교체 실패 주입", 'with patch("budget_app.storage.os.replace", '
+                    'side_effect=PermissionError("교체 실패")):\n    main(' + repr(args) + ')')
         with patch("budget_app.storage.os.replace", side_effect=PermissionError("교체 실패")) as swap:
-            code = main(["--data-dir", str(self.data), "delete", "--id", item])
+            code = main(args)
         same = before == self.tx.read_bytes()
         count = len(list(self.data.glob("*.tmp")))
         print("종료 코드", code, "· 원본 바이트 동일", same, "· 남은 임시 파일", count)
@@ -305,7 +330,7 @@ class Demo:
         return "교체 실패 후에도 원래 거래 유지 · 임시 파일 정리"
 
 
-def walkthrough(folder: Path) -> None:
+def walkthrough(folder: Path, start: str, step: bool) -> None:
     document = (ROOT / "docs/evaluation-answers.md").read_text(encoding="utf-8")
     questions = dict(re.findall(r"^### (\d+-\d+)\. (.+)$", document, re.M))
     keys = list(questions)
@@ -314,17 +339,16 @@ def walkthrough(folder: Path) -> None:
     template = folder / "template"
     seed(template)
     print("용돈 기입장 동료평가 · 필수 16문항 + 보너스 4문항")
-    print("각 문항은 독립된 임시 폴더에서 실행됩니다. 명령 앞의 python -m budget_app과 경로는 생략합니다.")
+    print("문항마다 새 임시 폴더에서 실행합니다. ledger는 시연 원본, restored는 복원본입니다.")
     print("1 기능  |  2 설계  |  3 Python  |  4 선택과 성능  |  5 보너스")
-    start = sys.argv[1] if len(sys.argv) > 1 else keys[0]
-    check(start in keys and len(sys.argv) <= 2, "시작 문항을 확인하세요. 예시 · python demo.py 3-1")
+    check(start in keys, "시작 문항을 확인하세요. 예시 · python demo.py 3-1")
     index = keys.index(start)
     while index < len(keys):
         key = keys[index]
         group = "보너스" if key.startswith("5-") else "필수"
         print(f"\n{'=' * 72}\n[{index + 1:02d}/20 · {group}] {key}. {questions[key]}\n{'=' * 72}", flush=True)
         with TemporaryDirectory(dir=folder) as sandbox:
-            demo = Demo(Path(sandbox), template)
+            demo = Demo(Path(sandbox), template, step)
             result = getattr(demo, "q" + key.replace("-", "_"))()
         print(f"\n[확인 {key}] {result}")
         next_label = f"다음 {keys[index + 1]}" if index + 1 < len(keys) else "마치기"
@@ -342,15 +366,22 @@ def walkthrough(folder: Path) -> None:
                 index = keys.index(choice)
                 break
             if choice == "b" and key == "4-2":
-                subprocess.run([sys.executable, "-m", "tools.compare_performance"], cwd=ROOT, check=True)
+                print("\n[실시간 측정] python -m tools.compare_performance\n[실행 결과]", flush=True)
+                measured = subprocess.run([sys.executable, "-m", "tools.compare_performance"], cwd=ROOT)
+                print(f"[종료 코드] {measured.returncode}")
+                measured.check_returncode()
             else:
                 print("예시 · 3-1 입력 후 Enter로 스트리밍 시연에 이동합니다.")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="동료평가 문항별 시연")
+    parser.add_argument("start", nargs="?", default="1-1", help="시작 문항 번호")
+    parser.add_argument("--step", action="store_true", help="같은 문항 안에서도 실행마다 Enter로 진행")
+    options = parser.parse_args()
     try:
         with TemporaryDirectory(prefix="ledger-demo-") as temp:
-            walkthrough(Path(temp))
+            walkthrough(Path(temp), options.start, options.step)
     except (KeyboardInterrupt, EOFError):
         print("\n시연을 종료합니다.")
     except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
