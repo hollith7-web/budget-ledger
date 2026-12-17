@@ -42,14 +42,17 @@ python -m budget_app list --limit 3
 
 ### 1. 샘플 가져오기와 월별 계산
 
+PowerShell에서 `@ledger`는 아래에 한 번 저장한 실행 옵션을 펼칩니다. 예를 들어 `python @ledger list`는 임시 폴더의 거래를 조회합니다. 한글이 깨지면 같은 터미널에서 `$env:PYTHONIOENCODING = "utf-8"`을 한 번 실행하세요.
+
 ```powershell
-$demo = Join-Path ([System.IO.Path]::GetTempPath()) ("budget-ledger-demo-" + [guid]::NewGuid().ToString("N"))
+$demo = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+$ledger = '-m', 'budget_app', '--data-dir', $demo
 foreach ($name in @('food', 'transport', 'rent', 'salary')) {
-    $name | python -X utf8 -m budget_app --data-dir $demo category add
+    $name | python @ledger category add
 }
-python -X utf8 -m budget_app --data-dir $demo import --from examples/january.csv
-python -X utf8 -m budget_app --data-dir $demo budget set --month 2024-01 --amount 500000
-python -X utf8 -m budget_app --data-dir $demo summary --month 2024-01 --top 3
+python @ledger import --from examples/january.csv
+python @ledger budget set --month 2024-01 --amount 500000
+python @ledger summary --month 2024-01 --top 3
 ```
 
 [샘플 CSV](examples/january.csv)는 거래일이 섞여 있는 5건입니다. 가져오기에서 `[완료] imported=5, skipped=0`을 확인하고, 요약을 아래 출력과 대조합니다.
@@ -70,19 +73,19 @@ python -X utf8 -m budget_app --data-dir $demo summary --month 2024-01 --top 3
 식비 두 건 `15,000 + 30,000`을 먼저 합산한 뒤 카테고리 순위를 매깁니다. 예산을 200,000원으로 바꾸면 사용률 **107.5%**, 초과액 **15,000원**이 표시됩니다. 거래가 없는 달은 `데이터 없음`과 0원 합계를 출력합니다.
 
 ```powershell
-python -X utf8 -m budget_app --data-dir $demo budget set --month 2024-01 --amount 200000
-python -X utf8 -m budget_app --data-dir $demo budget get --month 2024-01
-python -X utf8 -m budget_app --data-dir $demo summary --month 2024-01 --top 3
+python @ledger budget set --month 2024-01 --amount 200000
+python @ledger budget get --month 2024-01
+python @ledger summary --month 2024-01 --top 3
 ```
 
 ### 2. 최신순 목록, 다중 검색, CSV 내보내기
 
 ```powershell
-python -X utf8 -m budget_app --data-dir $demo list --limit 3
-python -X utf8 -m budget_app --data-dir $demo search --from 2024-01-15 --to 2024-01-31 --category food --type expense --q 점심 --tag meal
+python @ledger list --limit 3
+python @ledger search --from 2024-01-15 --to 2024-01-31 --category food --type expense --q 점심 --tag meal
 
 $export = Join-Path $demo 'january-export.csv'
-python -X utf8 -m budget_app --data-dir $demo export --out $export --from 2024-01-15 --to 2024-01-30
+python @ledger export --out $export --from 2024-01-15 --to 2024-01-30
 Get-Content -Encoding UTF8 -LiteralPath $export
 ```
 
@@ -94,15 +97,15 @@ Get-Content -Encoding UTF8 -LiteralPath $export
 
 ```powershell
 $added = @('2024-01-20', 'expense', 'food', '1200', 'review snack', 'review,snack') |
-    python -X utf8 -m budget_app --data-dir $demo add
+    python @ledger add
 $added
 $id = [regex]::Match(($added -join "`n"), 'TX-[0-9a-f]{32}').Value
 if (-not $id) { throw 'The added entry did not return an ID.' }
 
-python -X utf8 -m budget_app --data-dir $demo update --id $id --date 2024-01-31 --amount 2500 --memo 'review snack after update'
-python -X utf8 -m budget_app --data-dir $demo list --limit 1
-python -X utf8 -m budget_app --data-dir $demo delete --id $id
-python -X utf8 -m budget_app --data-dir $demo search --tag review
+python @ledger update --id $id --date 2024-01-31 --amount 2500 --memo 'review snack after update'
+python @ledger list --limit 1
+python @ledger delete --id $id
+python @ledger search --tag review
 ```
 
 수정 때 추가와 같은 ID가 표시됩니다. `list --limit 1`에서 1월 31일과 `2,500`을 확인합니다. 삭제 이후 같은 태그로 검색하면 `거래 데이터 없음`이 표시됩니다. 새 명령 프로세스에서도 결과가 이어지는지 확인하는 절차입니다.
@@ -115,13 +118,13 @@ $bad = Join-Path $demo 'bad.csv'
     Set-Content -Encoding utf8 -LiteralPath $bad
 $transactions = Join-Path $demo 'transactions.jsonl'
 $before = (Get-FileHash -LiteralPath $transactions).Hash
-python -X utf8 -m budget_app --data-dir $demo import --from $bad
+python @ledger import --from $bad
 $LASTEXITCODE
 $before -eq (Get-FileHash -LiteralPath $transactions).Hash
 
-'food' | python -X utf8 -m budget_app --data-dir $demo category remove
+'food' | python @ledger category remove
 $LASTEXITCODE
-python -X utf8 -m budget_app --data-dir $demo category list
+python @ledger category list
 ```
 
 가져오기는 3행의 금액 `0`에 대해 `[오류]`와 `[힌트]`를 출력합니다. 종료 코드는 `1`, 해시 비교는 `True`입니다. 2행이 유효해도 전체 배치가 취소되었다는 증거입니다. `food`는 기존 거래가 쓰고 있어 삭제가 차단되며, 종료 코드 `1`과 함께 목록에 계속 표시됩니다.
@@ -130,18 +133,18 @@ python -X utf8 -m budget_app --data-dir $demo category list
 
 ```powershell
 @('31', 'expense', 'rent', '50000', 'monthly rent', 'monthly') |
-    python -X utf8 -m budget_app --data-dir $demo recurring add
-python -X utf8 -m budget_app --data-dir $demo recurring apply --month 2024-02
-python -X utf8 -m budget_app --data-dir $demo recurring apply --month 2024-02
-python -X utf8 -m budget_app --data-dir $demo search --from 2024-02-29 --to 2024-02-29
-python -X utf8 -m budget_app --data-dir $demo backup
+    python @ledger recurring add
+python @ledger recurring apply --month 2024-02
+python @ledger recurring apply --month 2024-02
+python @ledger search --from 2024-02-29 --to 2024-02-29
+python @ledger backup
 
 $archive = Get-ChildItem -LiteralPath (Join-Path $demo 'backups') -Filter 'ledger_*.zip' |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 $restored = Join-Path $demo 'restored'
 Expand-Archive -LiteralPath $archive.FullName -DestinationPath $restored
-python -X utf8 -m budget_app --data-dir $restored list --limit 1
-python -X utf8 -m budget_app --data-dir $restored budget get --month 2024-01
+python -m budget_app --data-dir $restored list --limit 1
+python -m budget_app --data-dir $restored budget get --month 2024-01
 ```
 
 처음 적용하면 `생성=1건, 기존=0건`, 다시 적용하면 `생성=0건, 기존=1건`을 표시합니다. 2월 31일에 해당하는 규칙은 윤년 말일인 2월 29일에 기록됩니다. 복구 폴더에서는 동일한 최신 거래와 1월 예산 `200,000원`을 확인할 수 있습니다.
@@ -286,7 +289,7 @@ date,type,category,amount,memo,tags
 
 ```text
 python -m budget_app --debug list --limit 1
-python -m budget_app --debug list --limit 0
+python @ledger --debug list --limit 0
 python -m budget_app --debug budget set --month 2024-01 --amount 500000 2>> budget-debug.log
 ```
 

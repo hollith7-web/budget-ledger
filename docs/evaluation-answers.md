@@ -4,17 +4,17 @@
 
 Python 3.10 이상과 PowerShell을 사용합니다. 저장소를 내려받고 README.md가 보이는 폴더에서 아래 블록을 **한 번** 실행하세요. 같은 터미널에서 원하는 문항의 데모를 골라 실행할 수 있습니다. 처음부터 다시 하려면 준비 블록을 다시 실행해 새 임시 폴더를 만듭니다.
 
+PowerShell에서 `@ledger`는 아래에 한 번 저장한 실행 옵션을 펼칩니다. 예를 들어 `python @ledger list`는 임시 폴더의 거래를 조회합니다. 한글이 깨지면 같은 터미널에서 `$env:PYTHONIOENCODING = "utf-8"`을 한 번 실행하세요.
+
 ```powershell
 $demo = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
-function Invoke-LedgerDemo {
-    python -X utf8 -m budget_app --data-dir $demo @args
-}
+$ledger = '-m', 'budget_app', '--data-dir', $demo
 foreach ($name in 'food','transport','rent','salary') {
-    $name | python -X utf8 -m budget_app --data-dir $demo category add
+    $name | python @ledger category add
 }
-Invoke-LedgerDemo import --from examples/january.csv
-Invoke-LedgerDemo budget set --month 2024-01 --amount 500000
-Invoke-LedgerDemo summary --month 2024-01 --top 3
+python @ledger import --from examples/january.csv
+python @ledger budget set --month 2024-01 --amount 500000
+python @ledger summary --month 2024-01 --top 3
 ```
 
 **준비 완료 기준**　가져오기 5건, 수입 3,000,000원, 지출 215,000원, 잔액 2,785,000원, 사용률 43.0%입니다. 같은 폴더에서 import만 반복하면 거래가 추가됩니다. 각 문항의 테스트는 자체 임시 폴더를 사용합니다. 의도한 오류는 바로 다음 줄의 종료 코드까지 확인하세요.
@@ -22,7 +22,7 @@ Invoke-LedgerDemo summary --month 2024-01 --top 3
 **전체 시연**　아래 명령으로 17개 테스트를 한 번에 실행합니다. 직접 값을 입력해 거래를 추가하고 백업을 복구하는 순서는 [README의 5단계 시연](../README.md#평가-시연)에 있습니다. 10만 건 측정은 4-2에서 따로 실행합니다.
 
 ```powershell
-python -X utf8 -m unittest discover -s tests -v
+python -m unittest discover -s tests -v
 ```
 
 2026년 12월에 Windows에서 확인한 결과를 각 문항에 요약했습니다. ID, 임시 경로, 실행 시간은 실행마다 달라집니다. 코드 링크는 시연에 사용한 커밋의 함수와 테스트를 가리킵니다.
@@ -53,9 +53,9 @@ python -X utf8 -m unittest discover -s tests -v
 **데모 실행**
 
 ```powershell
-Invoke-LedgerDemo list --limit 3
-Invoke-LedgerDemo search --category food --tag meal --q 점심
-Invoke-LedgerDemo export --out (Join-Path $demo 'range.csv') --from 2024-01-15 --to 2024-01-30
+python @ledger list --limit 3
+python @ledger search --category food --tag meal --q 점심
+python @ledger export --out (Join-Path $demo 'range.csv') --from 2024-01-15 --to 2024-01-30
 python -m unittest discover -s tests -k update_delete -v
 ```
 
@@ -75,9 +75,9 @@ python -m unittest discover -s tests -k update_delete -v
 
 ```powershell
 Get-ChildItem -LiteralPath $demo -Filter '*.jsonl' | Select-Object Name,Length
-python -X utf8 -m budget_app --data-dir $demo list --limit 1
-python -X utf8 -m budget_app --data-dir $demo category list
-python -X utf8 -m budget_app --data-dir $demo budget get --month 2024-01
+python @ledger list --limit 1
+python @ledger category list
+python @ledger budget get --month 2024-01
 ```
 
 **실행 결과**　JSONL 4개가 보였습니다. 새 프로세스에서 각각 1월 30일 식비 30,000원, food·rent·salary·transport, 1월 예산 500,000원을 읽었습니다.
@@ -95,10 +95,10 @@ python -X utf8 -m budget_app --data-dir $demo budget get --month 2024-01
 **데모 실행**
 
 ```powershell
-'practice' | python -X utf8 -m budget_app --data-dir $demo category add
-python -X utf8 -m budget_app --data-dir $demo category list
-'practice' | python -X utf8 -m budget_app --data-dir $demo category remove
-'food' | python -X utf8 -m budget_app --data-dir $demo category remove
+'practice' | python @ledger category add
+python @ledger category list
+'practice' | python @ledger category remove
+'food' | python @ledger category remove
 $LASTEXITCODE
 ```
 
@@ -124,8 +124,8 @@ $LASTEXITCODE
 
 ```powershell
 foreach ($amount in 500000,215000,200000,500000) {
-    Invoke-LedgerDemo budget set --month 2024-01 --amount $amount
-    Invoke-LedgerDemo summary --month 2024-01
+    python @ledger budget set --month 2024-01 --amount $amount
+    python @ledger summary --month 2024-01
 }
 ```
 
@@ -150,7 +150,7 @@ date,type,category,amount,memo,tags
 
 ```powershell
 $csv = Join-Path $demo 'lunch.csv'
-Invoke-LedgerDemo export --out $csv --from 2024-01-15 --to 2024-01-15
+python @ledger export --out $csv --from 2024-01-15 --to 2024-01-15
 Get-Content -Encoding UTF8 -LiteralPath $csv
 python -m unittest discover -s tests -k csv_round_trip -v
 ```
@@ -170,8 +170,8 @@ python -m unittest discover -s tests -k csv_round_trip -v
 **데모 실행**
 
 ```powershell
-python -X utf8 -m budget_app --data-dir $demo list --limit 0
-python -X utf8 -m budget_app --data-dir $demo import --from (Join-Path $demo 'missing.csv')
+python @ledger list --limit 0
+python @ledger import --from (Join-Path $demo 'missing.csv')
 ```
 
 **실행 결과**　한도 0은 양수 정수 입력 힌트를, 없는 CSV는 경로·접근 권한 확인 힌트를 표시했습니다. 두 출력 모두 오류와 힌트 두 줄이었고 스택트레이스가 없었습니다.
@@ -189,9 +189,9 @@ python -X utf8 -m budget_app --data-dir $demo import --from (Join-Path $demo 'mi
 **데모 실행**
 
 ```powershell
-python -X utf8 -m budget_app --data-dir $demo list --limit 0
+python @ledger list --limit 0
 $LASTEXITCODE
-python -X utf8 -m budget_app --data-dir $demo list --limit 1
+python @ledger list --limit 1
 $LASTEXITCODE
 ```
 
@@ -230,7 +230,7 @@ python -m unittest discover -s tests -k update_delete -v
 **데모 실행**
 
 ```powershell
-python -X utf8 -c "from dataclasses import replace; from budget_app.models import Transaction, TransactionDetails; a=Transaction.create('2024-01-15', TransactionDetails('expense', 15000, 'food')); b=replace(a, amount=2500); print(a.amount, b.amount, a.id == b.id, a is b)"
+python -c "from dataclasses import replace; from budget_app.models import Transaction, TransactionDetails; a=Transaction.create('2024-01-15', TransactionDetails('expense', 15000, 'food')); b=replace(a, amount=2500); print(a.amount, b.amount, a.id == b.id, a is b)"
 ```
 
 **실행 결과**　`15000 2500 True False`가 출력됐습니다. 원래 금액이 보존됐고 수정본은 ID가 같은 별도 객체였습니다. 이 실험은 메모리 안에서만 수행합니다.
@@ -281,14 +281,14 @@ python -m unittest discover -s tests -k search_combines -v
 
 **발표 답변**　“handle_errors는 사용자 메시지와 종료 코드, log_execution은 명령 시작·완료·실패 로그, measure_time은 경과 시간을 담당합니다. 예외 처리는 인자 해석까지 감싸고, 로그와 시간 측정은 해석된 명령의 실행을 감쌉니다. 명령을 추가해도 공통 실행 경로를 지나므로 같은 진단 규칙이 적용됩니다.”
 
-**실패 순서를 설명하는 시연**　`python -X utf8 -m budget_app --debug list --limit 0`을 실행합니다. 시작 로그 후 조회 한도 검증에서 예외가 발생합니다. 안쪽 시간 데코레이터의 finally가 elapsed_ms를 남기고 바깥 실행 로그가 failed를 남긴 뒤, 진입점이 이유·힌트와 코드 1을 전달합니다. 시간은 perf_counter로 측정합니다. [데코레이터](../budget_app/diagnostics.py) · [적용 위치](../budget_app/cli.py)
+**실패 순서를 설명하는 시연**　`python @ledger --debug list --limit 0`을 실행합니다. 시작 로그 후 조회 한도 검증에서 예외가 발생합니다. 안쪽 시간 데코레이터의 finally가 elapsed_ms를 남기고 바깥 실행 로그가 failed를 남긴 뒤, 진입점이 이유·힌트와 코드 1을 전달합니다. 시간은 perf_counter로 측정합니다. [데코레이터](../budget_app/diagnostics.py) · [적용 위치](../budget_app/cli.py)
 
 **코드 근거**　[cli.main](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/cli.py#L306) · [cli.execute](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/cli.py#L298) · [diagnostics.log_execution](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/diagnostics.py#L12) · [diagnostics.measure_time](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/diagnostics.py#L28) · [cli.handle_errors](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/budget_app/cli.py#L30) · [테스트 L94](https://github.com/hollith7-web/budget-ledger/blob/c22d1418c6a9075c1f1182c2c55cd2f0a7745d8f/tests/test_cli.py#L94)
 
 **데모 실행**
 
 ```powershell
-Invoke-LedgerDemo --debug list --limit 0
+python @ledger --debug list --limit 0
 $LASTEXITCODE
 ```
 
@@ -307,7 +307,7 @@ $LASTEXITCODE
 **데모 실행**
 
 ```powershell
-python -X utf8 -c "from typing import get_type_hints; from budget_app.models import positive_int, TransactionDetails; print(get_type_hints(TransactionDetails)['amount']); print(type(positive_int('15000', 'amount')))"
+python -c "from typing import get_type_hints; from budget_app.models import positive_int, TransactionDetails; print(get_type_hints(TransactionDetails)['amount']); print(type(positive_int('15000', 'amount')))"
 python -m unittest discover -s tests -k validation_and_interrupted -v
 ```
 
@@ -335,7 +335,7 @@ python -m unittest discover -s tests -k validation_and_interrupted -v
 
 ```powershell
 $out = Join-Path $demo 'formats.csv'
-Invoke-LedgerDemo export --out $out --month 2024-01
+python @ledger export --out $out --month 2024-01
 Get-Content -Encoding UTF8 $out | Select-String 'weekdays'
 Get-Content -Encoding UTF8 (Join-Path $demo 'transactions.jsonl') | Select-String 'weekdays'
 ```
@@ -357,7 +357,7 @@ Get-Content -Encoding UTF8 (Join-Path $demo 'transactions.jsonl') | Select-Strin
 **데모 실행**
 
 ```powershell
-python -X utf8 tools/benchmark.py
+python tools/benchmark.py
 ```
 
 **실행 결과**　이번 재실행에서 가져오기 7.522초, 목록 20건 0.202초, 불일치 검색 1.241초, 월 요약 1.100초였습니다. CSV 3,000,027바이트와 JSONL 19,700,000바이트를 확인했습니다. 앞의 발표 답변은 README 최초 측정값을 사용합니다.
@@ -381,7 +381,7 @@ $bad = Join-Path $demo 'broken.csv'
 @('date,type,category,amount','2024-01-22,expense,food,1000','2024-01-23,expense,food,0') | Set-Content -Encoding utf8 $bad
 $file = Join-Path $demo 'transactions.jsonl'
 $before = (Get-FileHash $file).Hash
-Invoke-LedgerDemo import --from $bad
+python @ledger import --from $bad
 $LASTEXITCODE
 $before -eq (Get-FileHash $file).Hash
 ```
@@ -401,12 +401,12 @@ $before -eq (Get-FileHash $file).Hash
 **데모 실행**
 
 ```powershell
-Invoke-LedgerDemo backup
+python @ledger backup
 $zip = Get-ChildItem (Join-Path $demo 'backups') -Filter '*.zip' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 $copy = Join-Path $demo ([guid]::NewGuid().ToString('N'))
 Expand-Archive -LiteralPath $zip.FullName -DestinationPath $copy
 (Get-ChildItem $copy -Filter '*.jsonl').Count
-python -X utf8 -m budget_app --data-dir $copy budget get --month 2024-01
+python -m budget_app --data-dir $copy budget get --month 2024-01
 ```
 
 **실행 결과**　복구 폴더에 JSONL 4개가 있었고 1월 예산 500,000원을 다시 읽었습니다.
@@ -438,7 +438,7 @@ python -m unittest discover -s tests -k recurring_last_day -v
 **데모 실행**
 
 ```powershell
-Invoke-LedgerDemo list --limit 3
+python @ledger list --limit 3
 ```
 
 **실행 결과**　한글 헤더 아래에 food·food·salary가 표시되고 30,000과 15,000, 3,000,000의 마지막 자리가 같은 열에 놓였습니다.
