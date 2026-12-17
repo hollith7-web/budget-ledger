@@ -2114,38 +2114,34 @@ python -m unittest tools.test_compare_performance
 
 ### 4-3. 일부 CSV 행이 깨졌을 때 부분 성공·롤백·리포트를 어떻게 처리하는가?
 
-**핵심 답변**　“한 행이라도 잘못되면 그 배치 전체를 취소하고 첫 오류의 위치·원인·해결 힌트를 표시합니다. 예를 들어 정상인 2행 뒤에 금액이 0인 3행이 오면 종료 코드 1, 반영 0건입니다. 사용자는 앞서 성공한 행을 가려낼 필요 없이 오류를 고쳐 파일 전체를 다시 가져올 수 있습니다.”
+**핵심 답변**　“부분 성공을 허용하지 않습니다. 한 행이라도 잘못되면 이번 가져오기 전체를 취소하고 기존 가계부를 그대로 유지합니다. 첫 오류의 위치와 원인, 해결 방법을 화면에 표시하고 종료 코드 1을 반환합니다.”
 
-**자동 시연**　`python demo.py 4-3 --step` · [이 문항의 시연 코드](../demo.py#L432)
+**자동 시연**　`python demo.py 4-3 --step` · [시연 코드](../demo.py#L432-L444)
 
-**잘못된 행 보고**　금액 0을 만난 행은 검증을 통과하지 못합니다. LedgerError에 CSV 줄 번호와 힌트를 담아 돌려줍니다. 여러 줄을 인용한 셀에서는 읽기를 마친 물리적 줄 번호가 표시됩니다.
+| [시연 CSV](../demo.py#L433-L435) | 처리 결과 |
+| --- | --- |
+| 1행 · 헤더 | 필수 열 확인 |
+| 2행 · 식비 500원 | 검증 통과. 아직 가계부에 반영되지 않음 |
+| 3행 · 식비 0원 | 금액 오류로 중단. 2행까지 포함해 **신규 등록 0건** |
+
+**① 부분 성공을 왜 허용하지 않나요?**
+
+2행의 500원만 저장하면 사용자가 3행을 고쳐 파일 전체를 다시 가져올 때 500원이 중복될 수 있습니다. 그래서 [가져오기 함수](../budget_app/service.py#L171-L175)는 거래를 한 건씩 저장하지 않고 검증 중인 거래들을 한 번의 `merge_batch()` 호출로 넘깁니다. [임시 저장 단계](../budget_app/storage.py#L160-L172)에서 오류가 나면 남은 행을 처리하지 않습니다.
 
 <details>
-<summary>구현 코드 보기 · csv_transactions</summary>
+<summary>코드 보기 · import_csv에서 전체 파일을 한 번에 반영하도록 요청하는 곳</summary>
 
-[budget_app/service.py · csv_transactions · 67–76행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/service.py#L67-L76)
+[budget_app/service.py · 171–175행](../budget_app/service.py#L171-L175)
 
 ```python
-        details = TransactionDetails(
-            valid_type(row["type"]), positive_int(row["amount"], "금액"),
-            require_category(row["category"], categories), row.get("memo") or "",
-            split_tags(row.get("tags") or ""),
-        )
-        yield Transaction.create(valid_date(row["date"]), details)
-except LedgerError as error:
-    raise LedgerError(f"CSV {reader.reader.line_num or 1}행. {error}", error.hint) from None
-except csv.Error as error:
-    raise LedgerError(f"CSV {reader.reader.line_num or 1}행을 해석할 수 없습니다 ({error}).", "올바른 UTF-8 CSV인지 확인하고 셀의 큰따옴표를 짝지으세요.") from None
+def import_csv(self, source: Path) -> int:
+    """반영 건수를 반환한다. 행 검증 실패 시 LedgerError와 함께 배치 전체를 취소한다."""
+    self.files.check_csv_path(source)
+    with closing(csv_transactions(source, self.categories())) as transactions:
+        return self.repository.merge_batch(transactions)
 ```
 
-</details>
-
-**정상 행을 임시로만 보관**　검증을 마친 묶음도 우선 임시 폴더에 저장합니다. 다음 묶음을 읽다가 오류가 발생하면 이 범위를 빠져나오며 임시 폴더가 정리됩니다.
-
-<details>
-<summary>구현 코드 보기 · TransactionRepository.merge_batch</summary>
-
-[budget_app/storage.py · TransactionRepository.merge_batch · 160–169행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L160-L169)
+[budget_app/storage.py · 160–172행](../budget_app/storage.py#L160-L172)
 
 ```python
 def merge_batch(self, transactions: Iterator[Transaction]) -> int:
@@ -2158,16 +2154,21 @@ def merge_batch(self, transactions: Iterator[Transaction]) -> int:
             run = Path(directory) / f"{sequence}.jsonl"
             chunk.sort(key=lambda transaction: transaction.order_key, reverse=True)
             write_transactions(run, chunk)
+            runs.append(run)
+            sequence += 1
+            count += len(chunk)
 ```
 
 </details>
 
-**전체 배치의 반영 시점**　입력 검증과 중간 병합이 모두 끝난 뒤에만 rewrite를 호출합니다. 잘못된 행으로 예외가 발생한 실행은 이 지점까지 오지 않습니다.
+**② 롤백할 때 이미 읽은 정상 행은 어떻게 되나요?**
+
+정상 행은 메모리나 임시 폴더에만 있습니다. 모든 행을 읽고 병합을 마쳐야 [`rewrite()` 호출](../budget_app/storage.py#L186-L190)에 도달합니다. 3행에서 예외가 발생하면 이 호출을 건너뛰고 임시 폴더가 정리됩니다. **원본을 덮어쓰기 전에 중단하므로 복원할 필요가 없습니다.**
 
 <details>
-<summary>구현 코드 보기 · TransactionRepository.merge_batch</summary>
+<summary>코드 보기 · 검증이 끝난 뒤에만 rewrite 호출 → 임시 파일 작성 → os.replace로 교체</summary>
 
-[budget_app/storage.py · TransactionRepository.merge_batch · 186–190행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/budget_app/storage.py#L186-L190)
+[budget_app/storage.py · 186–190행](../budget_app/storage.py#L186-L190)
 
 ```python
 if runs:
@@ -2177,47 +2178,182 @@ if runs:
 return count
 ```
 
-</details>
-
-**부분 반영 여부 확인**　묶음 크기를 1로 바꿔 정상 행 하나가 먼저 임시 저장되는 조건을 만듭니다. 오류 위치, 원본 바이트, 임시 폴더 정리를 모두 확인합니다.
-
-<details>
-<summary>테스트 코드 보기 · LedgerCliTests.test_bad_csv_rolls_back_even_after_staging_valid_records</summary>
-
-[tests/test_cli.py · LedgerCliTests.test_bad_csv_rolls_back_even_after_staging_valid_records · 225–229행](https://github.com/hollith7-web/budget-ledger/blob/01768de31b71fdb8c16ea65431124169adc24277/tests/test_cli.py#L225-L229)
+[budget_app/storage.py · 154–158행](../budget_app/storage.py#L154-L158)
 
 ```python
-with patch("budget_app.storage.SORT_CHUNK", 1), redirect_stderr(stderr):
-    self.assertEqual(main(["--data-dir", str(self.data), "import", "--from", str(source)]), 1)
-self.assertIn("CSV 3행", stderr.getvalue())
-self.assertEqual(self.files.transactions.read_bytes(), before)
-self.assertFalse(list(self.data.glob(".import-*")))
+def rewrite(self, additions: Iterable[Transaction] = (), *, remove_id: str | None = None) -> None:
+    with atomic_path(self.path) as staged:
+        with closing(self.iter_transactions()) as existing:
+            retained = (transaction for transaction in existing if transaction.id != remove_id)
+            write_transactions(staged, newest_first(retained, additions))
+```
+
+[budget_app/storage.py · 23–34행](../budget_app/storage.py#L23-L34)
+
+```python
+
+@contextmanager
+def atomic_path(target: Path) -> Iterator[Path]:
+    with NamedTemporaryFile(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent, delete=False) as temporary:
+        staged = Path(temporary.name)
+    try:
+        yield staged
+        with staged.open("r+b") as stream:
+            os.fsync(stream.fileno())
+        os.replace(staged, target)
+    finally:
+        staged.unlink(missing_ok=True)
 ```
 
 </details>
 
-**어떻게 신뢰를 확인하나요?** README 시연은 가져오기 전후의 원본 SHA 해시를 비교합니다. 자동 테스트는 임시 정렬 묶음 크기를 1로 줄여 정상 행을 이미 임시 파일에 쓴 상황까지 재현합니다. 사용자는 오류를 고치고 배치 전체를 다시 시도할 수 있습니다. 성공한 CSV를 다시 가져오면 새 ID가 발급된다는 정책은 별도로 안내합니다.
+**③ 오류 리포트에 무엇이 나오나요?**
 
-**부분 성공의 장단점은 무엇인가요?** 정상 거래를 즉시 살릴 수 있지만 재시도 때 중복 등록을 피하려면 제외된 행을 명확하게 알려야 합니다. 확장안은 명시적 선택 시 유효 행만 모으고 제외된 행 번호·사유·반영 건수를 함께 보고하는 방식입니다. 이 경우 사용자는 제외된 행만 고쳐 다시 제출해야 합니다. 현재 동작은 첫 오류 보고와 전체 취소입니다. [오류 CSV 시연](../README.md#평가-시연) · [가져오기 구현](../budget_app/service.py)
+[`positive_int()`](../budget_app/models.py#L38-L46)가 0원을 거부하면 [CSV 리더](../budget_app/service.py#L67-L76)가 오류에 줄 번호를 붙입니다. [`handle_errors()`](../budget_app/cli.py#L30-L50)가 아래 두 줄을 표준 오류로 출력하고 종료 코드 1을 반환합니다.
 
-**개념**　일괄 처리의 원자성은 한 배치를 통째로 반영하거나 취소하는 성질입니다. 부분 성공 정책은 정상 행을 먼저 반영하므로 재시도 시 중복을 다루는 절차가 추가로 필요합니다.
+> **[오류]** CSV 3행. 금액 값이 올바르지 않습니다 ('0').<br>
+> **[힌트]** 0보다 큰 정수를 입력하세요. 예: 15000
+
+현재는 **처음 발견한 오류 한 건**을 화면에 알립니다. 모든 오류를 모은 별도 파일은 생성하지 않습니다. 셀 안에 줄바꿈이 있으면 해당 거래를 다 읽은 시점의 파일 줄 번호가 표시됩니다.
 
 <details>
-<summary>데모 실행 명령 보기</summary>
+<summary>코드 보기 · 금액 검사 → CSV 줄 번호 추가 → 오류와 힌트 출력 및 종료 코드 반환</summary>
+
+[budget_app/models.py · 38–46행](../budget_app/models.py#L38-L46)
+
+```python
+def positive_int(value: str, field: str) -> int:
+    try:
+        if re.fullmatch(r"[0-9]+", value.strip()):
+            number = int(value)
+            if number > 0:
+                return number
+    except ValueError:
+        pass
+    raise LedgerError(f"{field} 값이 올바르지 않습니다 ({value!r}).", "0보다 큰 정수를 입력하세요. 예: 15000")
+```
+
+[budget_app/service.py · 54–76행](../budget_app/service.py#L54-L76)
+
+```python
+def csv_transactions(source: Path, categories: set[str]) -> Iterator[Transaction]:
+    with source.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream, strict=True)
+        try:
+            headers = reader.fieldnames or []
+            missing = set(CSV_REQUIRED).difference(headers)
+            if missing:
+                raise LedgerError(f"필수 CSV 열이 없습니다 ({', '.join(sorted(missing))}).", "date,type,category,amount 헤더를 포함하세요.")
+            if len(set(headers)) != len(headers):
+                raise LedgerError("CSV에 중복된 열 이름이 있습니다.", "각 열에 서로 다른 이름을 사용하세요.")
+            for row in reader:
+                if None in row or any(row[name] is None for name in CSV_REQUIRED):
+                    raise LedgerError("CSV 열 개수가 올바르지 않습니다.", '누락된 값을 채우고 쉼표를 포함한 셀은 큰따옴표로 감싸세요.')
+                details = TransactionDetails(
+                    valid_type(row["type"]), positive_int(row["amount"], "금액"),
+                    require_category(row["category"], categories), row.get("memo") or "",
+                    split_tags(row.get("tags") or ""),
+                )
+                yield Transaction.create(valid_date(row["date"]), details)
+        except LedgerError as error:
+            raise LedgerError(f"CSV {reader.reader.line_num or 1}행. {error}", error.hint) from None
+        except csv.Error as error:
+            raise LedgerError(f"CSV {reader.reader.line_num or 1}행을 해석할 수 없습니다 ({error}).", "올바른 UTF-8 CSV인지 확인하고 셀의 큰따옴표를 짝지으세요.") from None
+```
+
+[budget_app/cli.py · 30–50행](../budget_app/cli.py#L30-L50)
+
+```python
+def handle_errors(function: Callable[P, int]) -> Callable[P, int]:
+    @wraps(function)
+    def wrapped(*args: P.args, **kwargs: P.kwargs) -> int:
+        exit_code = 1
+        try:
+            return function(*args, **kwargs)
+        except LedgerError as error:
+            reason, hint = str(error), error.hint
+        except (KeyboardInterrupt, EOFError) as error:
+            reason, hint = "입력이 중단되었습니다.", "명령을 다시 실행하고 입력을 끝까지 완료하세요."
+            exit_code = 130 if isinstance(error, KeyboardInterrupt) else 1
+        except UnicodeDecodeError as error:
+            reason, hint = f"UTF-8 데이터를 읽을 수 없습니다 ({error.reason}).", "파일을 UTF-8로 저장한 뒤 다시 시도하세요."
+        except OSError as error:
+            reason, hint = f"파일 또는 장치에 접근할 수 없습니다 ({error}).", "경로, 접근 권한, 여유 공간과 다른 프로그램에서 파일을 열었는지 확인하세요."
+        except Exception as error:
+            reason, hint = f"처리 중 오류가 발생했습니다 ({type(error).__name__}: {error}).", "입력과 저장 폴더를 확인한 뒤 다시 실행하세요."
+        print(f"[오류] {printable(reason)}", file=sys.stderr)
+        print(f"[힌트] {printable(hint)}", file=sys.stderr)
+        return exit_code
+
+```
+
+</details>
+
+**④ 원본이 그대로라는 걸 어떻게 확인했나요?**
+
+[데모](../demo.py#L432-L444)에서 가져오기 전후의 SHA-256이 일치했습니다. [자동 테스트](../tests/test_cli.py#L218-L229)에서는 정렬 묶음을 1건으로 줄여 2행을 임시 파일에 쓴 다음 3행에서 실패하게 했습니다. 원본 파일을 바이트 단위로 비교하고 임시 폴더가 사라진 것까지 확인했습니다.
+
+<details>
+<summary>검증 코드 보기 · 데모의 해시 비교와 테스트의 원본·임시 폴더 검사</summary>
+
+[demo.py · 432–444행](../demo.py#L432-L444)
+
+```python
+def q4_3(self):
+    bad = "date,type,category,amount\n2024-01-01,expense,food,500\n2024-01-02,expense,food,0\n"
+    print("정상 행 뒤에 금액이 0인 행을 섞었습니다.\n" + bad)
+    (self.folder / "bad.csv").write_text(bad, encoding="utf-8")
+    before = hashlib.sha256(self.tx.read_bytes()).hexdigest()
+    self.run(
+        "잘못된 CSV 가져오기", "3행에 오류가 있으면 앞의 정상 행도 저장되지 않아야 합니다.",
+        "import --from bad.csv", error=True, expected="3행")
+    after = hashlib.sha256(self.tx.read_bytes()).hexdigest()
+    print("[원본 검증] hashlib.sha256(tx.read_bytes()).hexdigest()")
+    print("저장 전 SHA-256", before, "\n저장 후 SHA-256", after)
+    check(before == after, "원본 변경")
+    return "첫 오류의 행 번호·원인·힌트 보고 · 전체 취소로 0건 반영 · 수정 후 전체 재시도 가능"
+```
+
+[tests/test_cli.py · 218–229행](../tests/test_cli.py#L218-L229)
+
+```python
+def test_bad_csv_rolls_back_even_after_staging_valid_records(self) -> None:
+    self.register("food")
+    self.add("2024-01-10")
+    before = self.files.transactions.read_bytes()
+    source = self.base / "bad.csv"
+    source.write_text("date,type,category,amount\n2024-01-20,expense,food,13\n2024-01-21,expense,food,0\n", encoding="utf-8-sig")
+    stderr = StringIO()
+    with patch("budget_app.storage.SORT_CHUNK", 1), redirect_stderr(stderr):
+        self.assertEqual(main(["--data-dir", str(self.data), "import", "--from", str(source)]), 1)
+    self.assertIn("CSV 3행", stderr.getvalue())
+    self.assertEqual(self.files.transactions.read_bytes(), before)
+    self.assertFalse(list(self.data.glob(".import-*")))
+```
+
+</details>
+
+<details>
+<summary>직접 실행하기 · 잘못된 CSV 만들기와 원본 비교</summary>
+
+문서 상단의 문항별 데모 준비 명령을 실행한 뒤 같은 PowerShell 창에서 확인합니다.
 
 ```powershell
-$bad = Join-Path $demo 'broken.csv'
-@('date,type,category,amount','2024-01-22,expense,food,1000','2024-01-23,expense,food,0') | Set-Content -Encoding utf8 $bad
+$bad = Join-Path $demo 'bad.csv'
+@('date,type,category,amount','2024-01-01,expense,food,500','2024-01-02,expense,food,0') | Set-Content -Encoding utf8 $bad
 $file = Join-Path $demo 'transactions.jsonl'
 $before = (Get-FileHash $file).Hash
 python @ledger import --from $bad
 $LASTEXITCODE
 $before -eq (Get-FileHash $file).Hash
+python -m unittest discover -s tests -k bad_csv_rolls_back -v
 ```
+
+예상 결과는 종료 코드 `1`, 해시 비교 `True`, 테스트 `OK`입니다.
 
 </details>
 
-**실행 결과**　CSV 3행의 금액 오류와 양수 입력 힌트가 나왔습니다. 종료 코드는 1, 해시 비교는 True였습니다. 앞의 정상 행까지 포함해 이번 배치의 반영 건수는 0건입니다.
+**추가 질문 · 부분 성공이 필요하다면?**　정상 행을 먼저 살릴 수 있는 대신 재시도 때 중복을 막아야 합니다. 선택 기능으로 추가한다면 반영 건수와 제외된 행 번호·사유를 보고하고, 실패한 행만 다시 제출할 수 있게 하겠습니다. 현재는 실패한 파일 전체를 고쳐 다시 제출하면 됩니다.
 
 ## 항목 5. 보너스 크레딧을 위한 시연
 
