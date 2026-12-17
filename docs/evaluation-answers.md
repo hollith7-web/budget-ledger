@@ -1736,11 +1736,64 @@ python -m unittest discover -s tests -k validation_and_interrupted -v
 
 **왜 JSONL을 선택했나요?**
 
-> **반복 거래를 앱에서 쓰는 구조 그대로 저장하기 쉬워서 JSONL을 선택했습니다.** 예를 들어 매월 31일에 내는 월세는 적용일(`day`)과 거래 내용(`details`)으로 구성됩니다. JSONL에서는 금액·카테고리·태그를 `details` 안에 묶어 저장하고, 읽을 때 일반 거래와 같은 검증 코드를 재사용합니다.
->
-> CSV로도 반복 규칙을 저장할 수 있습니다. 그 경우 거래 내용을 어떤 열로 나누고 여러 태그를 한 셀에 어떻게 담을지 정해야 합니다. 이 프로젝트에서는 **내부 저장은 JSONL**, 엑셀에서 거래를 비교하기 편한 **가져오기·내보내기는 CSV**로 나눴습니다.
+> 이 가계부에서는 **한 번 저장한 거래 내용을 매달 다시 사용**합니다. JSONL을 쓰면 매월 적용할 날짜와 거래 내용을 구분하고, 거래 안의 태그도 배열로 유지할 수 있습니다. 덕분에 반복 규칙을 읽을 때도 일반 거래와 같은 코드로 금액과 태그를 검증할 수 있습니다. 이 점을 파일 크기보다 중요하게 봤습니다.
 
-[반복 규칙 저장](../budget_app/service.py#L208-L215) · [거래 내용 복원과 검증](../budget_app/models.py#L140-L155)
+**반복 규칙이란?**　매달 어떤 거래를 언제 만들지 미리 적어 둔 설정입니다. 예를 들어 **“매월 31일에 월세 150,000원을 지출로 기록한다”**가 규칙입니다. 이 설정을 2024년 2월에 적용해 만든 **“2월 29일 월세 지출 150,000원”**이 실제 거래입니다.
+
+| 같은 월세 규칙을 저장할 때 | JSONL · 현재 앱 | CSV · 비교용 설계 |
+| --- | --- | --- |
+| 언제 기록할까? | `day`에 숫자 `31` 저장 | `day` 열의 문자열 `'31'`을 정수로 변환 |
+| 무엇을 기록할까? | `details` 안에 유형·금액·카테고리·메모·태그를 한 묶음으로 저장 | 다섯 열로 펼쳐 저장하고 읽을 때 거래 내용으로 다시 묶음 |
+| 태그가 두 개라면? | `["monthly", "housing"]`으로 두 항목을 구분 | `"monthly,housing"` 한 셀에 넣고 별도의 분리 규칙을 적용 |
+
+<details>
+<summary>저장 예시 펼치기 · 같은 월세 규칙을 JSONL 한 줄과 CSV 한 행으로 비교</summary>
+
+**JSONL**　임시 가계부에 [반복 규칙을 등록](../budget_app/service.py#L208-L215)한 뒤 `recurring.jsonl`에서 읽은 한 줄입니다. `day`는 규칙에 속하고 `amount`와 `tags`는 거래 내용인 `details`에 속합니다.
+
+```json
+{"id": "RC-f2744fcc232a4cf1857ea6baaef577e2", "day": 31, "details": {"type": "expense", "amount": 150000, "category": "rent", "memo": "월세", "tags": ["monthly", "housing"]}}
+```
+
+**CSV**　같은 데이터를 표로 펼치면 다음과 같습니다. 현재 앱의 [CSV 내보내기](../budget_app/service.py#L177-L192)는 날짜가 확정된 거래만 지원합니다. 아래는 반복 규칙까지 CSV로 저장한다면 사용할 수 있는 예시입니다.
+
+```csv
+id,day,type,amount,category,memo,tags
+RC-f2744fcc232a4cf1857ea6baaef577e2,31,expense,150000,rent,월세,"monthly,housing"
+```
+
+CSV 리더는 마지막 셀을 `monthly,housing`이라는 문자열 하나로 읽습니다. 이를 두 태그로 나누려면 앱에서 쉼표를 구분자로 정해야 합니다. JSONL에서는 JSON을 읽는 시점에 두 항목으로 구분됩니다. 두 형식 모두 유효성 검사는 필요합니다.
+
+</details>
+
+**코드에서 얻은 이점**　일반 거래와 반복 규칙이 모두 [`TransactionDetails.from_row()`](../budget_app/models.py#L93-L106)를 사용합니다. 예를 들어 태그 배열을 검사하는 규칙이 바뀌어도 두 곳에 같은 검사 코드를 따로 작성할 필요가 없습니다. CSV에서도 검증 코드를 공유할 수 있지만 그 전에 셀을 해석해 같은 구조로 만드는 단계가 필요합니다.
+
+<details>
+<summary>실제 코드 펼치기 · 일반 거래와 반복 규칙을 같은 함수로 검증하는 위치</summary>
+
+[일반 거래 복원](../budget_app/models.py#L123-L132)에서는 거래 한 건을 그대로 넘깁니다.
+
+```python
+details = TransactionDetails.from_row(row)
+```
+
+[반복 규칙 복원](../budget_app/models.py#L146-L152)에서는 `details`만 꺼내 같은 함수에 넘깁니다.
+
+```python
+details = row["details"]
+if day > 31 or not isinstance(details, dict):
+    raise ValueError("반복 규칙에는 1~31 사이의 일자와 거래 정보가 필요합니다.")
+return cls(field_text(row, "id"), day, TransactionDetails.from_row(details))
+```
+
+[월별 적용](../budget_app/service.py#L235-L245)에서는 해당 월의 날짜를 정하고 저장한 거래 내용을 재사용합니다.
+
+```python
+date_value = f"{month}-{min(last_day, rule.day):02}"
+pending.append(Transaction.create(date_value, rule.details, transaction_id))
+```
+
+</details>
 
 **CSV로도 같은 결과가 나오나요?**　네. 아래는 같은 점심 거래를 `json.loads()`와 `csv.DictReader`로 읽은 직후의 값입니다.
 
@@ -2233,7 +2286,15 @@ python -m budget_app --data-dir $copy budget get --month 2024-01
 
 ### 5-2. 반복 거래
 
-**핵심 답변**　“규칙 ID와 대상 월에서 거래 ID를 계산해 같은 달에 두 번 적용해도 기존 거래를 건너뜁니다. 해당 월에 지정한 날짜가 없으면 말일로 조정합니다. 31일 규칙을 2024년 2월에 두 번 적용했을 때 29일 거래 한 건만 남았습니다.”
+**핵심 답변**　“반복 규칙은 매달 같은 거래를 만들기 위해 저장해 두는 설정입니다. 등록할 때는 지출이 생기지 않습니다. 원하는 달에 적용하면 그달 거래가 생기고, 같은 규칙을 같은 달에 다시 적용해도 중복으로 기록되지 않습니다.”
+
+**실행 예시 · 매월 31일 월세 150,000원**　거래가 없는 임시 가계부에서 [규칙 등록](../budget_app/service.py#L208-L215)과 [월별 적용](../budget_app/service.py#L223-L245)을 확인했습니다.
+
+| 실행한 명령 | 일어난 일 | 2월 월세 지출 |
+| --- | --- | ---: |
+| `recurring add` | 31일 월세 규칙만 저장 | 0원 |
+| `recurring apply --month 2024-02` | 31일이 없어 윤년의 말일인 29일에 거래 1건 생성 | 150,000원 |
+| 같은 달에 한 번 더 적용 | 기존 거래 1건을 발견하고 추가 생성은 건너뜀 | 150,000원 |
 
 **자동 시연**　`python demo.py 5-2 --step` · [이 문항의 시연 코드](../demo.py#L466)
 
