@@ -2376,7 +2376,53 @@ $LASTEXITCODE
 
 ### 3-3. 타입 힌트의 이점을 실제 코드에서 어떻게 확인했는가?
 
-**핵심 답변**　“타입 힌트는 사람이 코드를 읽을 때 어떤 값을 넣고 무엇을 돌려받는지 알려 줍니다. 예를 들어 [`from_input()`](../budget_app/models.py#L120-L127)은 금액을 문자열이나 정수로 받을 수 있지만, [`TransactionDetails`](../budget_app/models.py#L103-L109)에 담긴 금액은 정수입니다. 이 차이를 선언만 보고 알 수 있었습니다. 실제로 생성자에 문자열 금액을 넘긴 예시를 `mypy`로 검사하니 실행 전에 잘못된 인자를 짚어 줬습니다. **타입 힌트 자체는 값을 변환하거나 오류를 출력하지 않습니다.**”
+**핵심 답변**　“[예산 사용률의 반환형](../budget_app/service.py#L39-L43)이 `Decimal | None`이라서, **예산을 설정하지 않은 달에는 사용률 자체가 없다는 점**을 함수 선언만 보고 알 수 있었습니다. 실제로 사용률이 80% 이상인지 바로 비교하는 예제를 작성하자 `mypy`가 실행 전에 ‘`None`일 수도 있어 숫자와 비교할 수 없다’고 지적했습니다. 먼저 사용률이 있는지 확인하니 경고가 사라졌습니다. 이렇게 타입 힌트 덕분에 놓치기 쉬운 예외 상황을 코드를 작성할 때 발견할 수 있었습니다.”
+
+**예산을 안 정한 달과 지출이 없는 달은 다릅니다.** 예산 10,000원에 지출이 없으면 사용률은 0%입니다. 예산을 정하지 않았다면 나눌 기준이 없어 사용률은 `None`입니다. 그래서 [실제 CLI](../budget_app/cli.py#L132-L138)도 `if used is not None`으로 확인한 뒤 사용률을 표시합니다. `if used`로만 검사하면 0%까지 숨기게 됩니다.
+
+<details>
+<summary>실제 코드와 비교 실험 보기 · 0%와 예산 미설정 구분</summary>
+
+[사용률 계산 · service.py](../budget_app/service.py#L39-L43)
+
+```python
+@property
+def usage_rate(self) -> Decimal | None:
+    if self.budget is None:
+        return None
+    return Decimal(self.expense) * 100 / self.budget
+```
+
+[사용률 표시 · cli.py](../budget_app/cli.py#L132-L134)
+
+```python
+used = report.usage_rate
+if used is not None:
+    print(f"예산: {report.budget:,}원 (사용률 {used:.1f}%)")
+```
+
+**별도 비교 실험**　80% 기준은 타입 검사를 설명하기 위해 붙인 예시입니다. 실제 앱의 예산 초과 경고는 [지출이 예산을 넘은 금액](../budget_app/service.py#L45-L47)을 기준으로 합니다.
+
+```python
+from budget_app.service import MonthlySummary
+
+def reached_80(report: MonthlySummary) -> bool:
+    used = report.usage_rate
+    return used >= 80  # 검사 전 원래 예시
+```
+
+마지막 줄을 `return used is not None and used >= 80`으로 바꿔 같은 자료를 다시 검사했습니다.
+
+| 확인 항목 | 바로 비교 | 값이 있을 때만 비교 |
+| --- | --- | --- |
+| mypy 2.5.0 | 오류 1건 | 오류 0건 |
+| 예산 미설정, 지출 8,000원 | 실행 시 `TypeError` | `False` |
+| 예산 10,000원, 지출 0원 | `False` | `False` |
+| 예산 10,000원, 지출 8,000원 | `True` | `True` |
+
+**타입 힌트는 가능한 값의 종류를 알려 줍니다.** 실행 전 경고는 검사기가 내고, 실행 중 오류를 막는 것은 `is not None` 조건입니다.
+
+</details>
 
 **자동 시연**　`python demo.py 3-3 --step` · [선언과 실제 값 비교](../demo.py#L389-L432) · 아래의 정적 검사는 데모와 별도로 실행했습니다.
 
@@ -2771,7 +2817,11 @@ Windows, Python 3.12.10, mypy 2.5.0에서 `python -m mypy budget_app`을 별도�
 
 **왜 JSONL을 선택했나요?**
 
-> 이 가계부에서는 **한 번 저장한 거래 내용을 매달 다시 사용**합니다. JSONL을 쓰면 매월 적용할 날짜와 거래 내용을 구분하고, 거래 안의 태그도 배열로 유지할 수 있습니다. 덕분에 반복 규칙을 읽을 때도 일반 거래와 같은 코드로 금액과 태그를 검증할 수 있습니다. 이 점을 파일 크기보다 중요하게 봤습니다.
+> **CSV에는 한 셀의 값이 여러 태그로 이루어진 배열인지, 쉼표가 들어간 문자열 하나인지 구별해 주는 표준 표기가 없습니다.** 예를 들어 CSV 리더는 `"monthly,housing"`을 문자열 하나로 읽습니다. 이걸 두 태그로 해석하려면 앱이 ‘태그 열에서는 쉼표로 나눈다’는 규칙을 추가해야 합니다. 반면 JSONL에 `["monthly", "housing"]`으로 저장하면 JSON을 읽는 순간부터 두 항목입니다.
+>
+> 이 차이가 [반복 규칙](../budget_app/models.py#L177-L195)에서 더 중요했습니다. CSV로 저장하면 매월 적용할 날짜와 거래 내용을 여러 열에 펼친 뒤, 읽을 때 어떤 열이 거래에 속하는지 다시 묶어야 합니다. JSONL은 **적용일은 `day`, 거래 내용은 `details` 객체, 그 안의 태그는 배열**로 저장할 수 있습니다. 그래서 [규칙을 읽을 때](../budget_app/models.py#L186-L192) `details`를 꺼내 [일반 거래와 같은 검증 함수](../budget_app/models.py#L129-L143)에 바로 넘길 수 있습니다.
+>
+> **이렇게 저장과 복원에 필요한 별도 규칙을 줄이려고 원본은 JSONL로 정했습니다.** 엑셀에서 행과 열로 비교하는 용도에는 [거래 CSV 내보내기](../budget_app/csv_io.py#L38-L47)를 제공합니다.
 
 **반복 규칙이란?**　매달 어떤 거래를 언제 만들지 미리 적어 둔 설정입니다. 예를 들어 **“매월 31일에 월세 150,000원을 지출로 기록한다”**가 규칙입니다. 이 설정을 2024년 2월에 적용해 만든 **“2월 29일 월세 지출 150,000원”**이 실제 거래입니다.
 
