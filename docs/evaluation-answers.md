@@ -1611,6 +1611,23 @@ python -m unittest discover -s tests -k validation_and_interrupted -v
 
 **자동 시연**　`python demo.py 4-1 --step` · [이 문항의 시연 코드](../demo.py#L361)
 
+**이 프로젝트에서 어디가 CSV이고 어디가 JSONL인가요?**　앱을 다시 켰을 때 읽는 원본은 [JSONL 파일 4개](../budget_app/storage.py#L81-L99)입니다. CSV는 사용자가 거래를 가져오거나 내보낼 때만 가계부와 연결됩니다.
+
+| 작업 | 실제로 읽고 쓰는 파일 | 이렇게 나눈 이유 |
+| --- | --- | --- |
+| [거래 추가·수정·삭제·검색](../budget_app/service.py#L109-L141) | `transactions.jsonl` | 수정할 거래를 ID로 찾고, 금액을 합산하고, 여러 태그를 개별 검색합니다. |
+| [카테고리 관리](../budget_app/service.py#L84-L107) | `categories.jsonl` | 거래가 아직 없는 카테고리도 유지합니다. 가져올 때 여기에 등록된 이름인지 검사합니다. |
+| [월 예산 설정과 조회](../budget_app/service.py#L157-L169) | `budgets.jsonl` | 지출이 없어도 월별 한도를 저장합니다. 월 요약은 거래 파일에서 구한 지출과 이 한도를 비교합니다. |
+| [반복 거래 관리](../budget_app/service.py#L203-L215) | `recurring.jsonl` | 매월 적용할 날짜와 거래 내용을 한 규칙으로 저장합니다. 규칙을 적용해 생긴 실제 거래는 거래 파일에 기록합니다. |
+| [가져오기](../budget_app/service.py#L171-L175) | [january.csv](../examples/january.csv) → 검증·정렬 → `transactions.jsonl` | 외부 표를 앱에서 쓸 거래로 변환합니다. 정렬 도중 생기는 [임시 JSONL](../budget_app/storage.py#L160-L190)은 작업 후 정리합니다. |
+| [내보내기](../budget_app/service.py#L177-L192) | `transactions.jsonl` → 지정한 기간의 CSV | 사용자가 스프레드시트에서 날짜·유형·카테고리·금액·메모·태그 6열을 확인할 수 있습니다. |
+
+**카테고리와 예산은 단순한 표인데도 JSONL인가요?**　두 데이터만 보면 CSV로도 충분합니다. 내부 파일을 JSONL로 통일하면 [한 줄씩 읽고 검증하는 코드](../budget_app/storage.py#L37-L51)와 [파일을 안전하게 교체하는 코드](../budget_app/storage.py#L54-L65)를 공유할 수 있습니다. 파일은 변경 단위에 따라 나눴기 때문에 예산만 바꿀 때 거래 전체를 다시 쓸 필요도 없습니다.
+
+**내보낸 CSV를 고치면 원본도 바뀌나요?**　아닙니다. CSV는 내보낸 시점의 복사본입니다. 다시 가져오면 새 거래 ID를 발급하므로 중복될 수 있습니다. 기존 거래를 고칠 때는 `update --id`를 사용합니다. 전체 복구에는 [JSONL 4개를 담은 ZIP 백업](../budget_app/service.py#L194-L202)을 사용합니다.
+
+참고로 [performance-results.csv](performance-results.csv)는 10만 건 실험의 시간·메모리 측정표입니다. 가계부 거래로 가져오는 파일이 아닙니다.
+
 **같은 점심 거래를 읽으면 무엇이 달라지나요?**
 
 | 항목 | `json.loads` 직후 | `csv.DictReader` 직후 | 앱이 하는 일 |
