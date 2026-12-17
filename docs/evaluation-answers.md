@@ -906,7 +906,15 @@ python -m unittest discover -s tests -k update_delete -v
 
 ### 2-2. 최소 두 클래스의 책임 경계를 어떻게 정했는가?
 
-**핵심 답변**　“거래 한 건의 값과 정렬 기준은 `Transaction`, 여러 거래와 규칙을 함께 검토하는 업무 판단은 `LedgerService`, ID 조회와 파일 재작성은 `TransactionRepository`에 맡겼습니다. 각 판단에 필요한 정보와 변경 이유를 기준으로 책임을 정했습니다.”
+**핵심 답변**　“거래 한 건을 표현하는 코드는 [`models.py`](../budget_app/models.py#L110), 거래 처리 규칙은 [`service.py`](../budget_app/service.py#L79), 파일에서 거래를 찾고 저장하는 코드는 [`storage.py`](../budget_app/storage.py#L134)에 나눠 작성했습니다.”
+
+| 파일과 클래스 선언 | 맡은 책임 | 거래 금액을 수정할 때 |
+| --- | --- | --- |
+| [`models.py` · 110행](../budget_app/models.py#L110) — `Transaction` | 거래 한 건의 값과 [정렬 기준](../budget_app/models.py#L135-L137)을 정의합니다. | [거래 객체](../budget_app/models.py#L109-L114)에 ID, 날짜, 금액 등 한 건의 정보를 담습니다. |
+| [`service.py` · 79행](../budget_app/service.py#L79) — `LedgerService` | 입력값과 기존 거래를 보고 변경할 내용을 결정합니다. | [`update()`](../budget_app/service.py#L115-L130)에서 금액이 양수인지 검사하고 같은 ID의 수정본을 만듭니다. |
+| [`storage.py` · 134행](../budget_app/storage.py#L134) — `TransactionRepository` | ID로 거래를 찾고 변경 결과를 파일에 저장합니다. | [`get()`과 `rewrite()`](../budget_app/storage.py#L147-L158)로 원래 거래를 찾고 수정본을 최신순으로 반영합니다. |
+
+**왜 이렇게 나눴나요?**　금액 검증 규칙이 바뀌면 서비스에서 검증하는 부분을, 파일을 교체하는 방식이 바뀌면 저장소를 살펴보면 됩니다. 거래 한 건의 정렬 기준은 모델에 두어 조회와 저장에서 같은 기준을 씁니다.
 
 **자동 시연**　`python demo.py 2-2 --step` · [이 문항의 시연 코드](../demo.py#L286)
 
