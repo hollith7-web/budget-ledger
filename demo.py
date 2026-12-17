@@ -404,7 +404,7 @@ class Demo:
         print("\n  JSONL   배열과 정수를 유지하지만 행마다 필드명이 반복됩니다.")
         print("  CSV     표로 열기 쉽지만 금액 변환과 태그 분리가 필요합니다.")
         print("\n[검증] CSV의 금액과 태그를 변환한 뒤 메모까지 세 필드가 일치합니다.")
-        return "금액 계산·태그 검색·반복 규칙 복원에는 JSONL을, 표로 주고받을 때는 CSV를 씁니다."
+        return "두 형식 모두 합산과 검색이 가능합니다. 반복 규칙을 한 객체에 담기 쉬워 JSONL을 골랐습니다."
 
     def q4_2(self):
         self.action("Python · 기존 측정 자료 분석", 'csv.DictReader(f)  # docs/performance-results.csv\n'
