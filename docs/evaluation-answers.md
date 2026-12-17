@@ -2376,25 +2376,34 @@ $LASTEXITCODE
 
 ### 3-3. 타입 힌트의 이점을 실제 코드에서 어떻게 확인했는가?
 
-**핵심 답변**　“`amount: int`를 보고 CSV에서 읽은 금액을 계산 전에 정수로 바꿔야 한다는 걸 알았습니다. 실제 식비 두 건으로 확인해 보니 문자열끼리 더하면 `'1500030000'`이 됐고, 정수로 바꿔 더하면 **45,000원**이 나왔습니다. 식비를 검색해 더한 값과 월별 요약에 나온 식비도 모두 45,000원이었습니다.”
+**핵심 답변**　“타입 힌트는 사람이 코드를 읽을 때 어떤 값을 넣고 무엇을 돌려받는지 알려 줍니다. 예를 들어 [`from_input()`](../budget_app/models.py#L120-L127)은 금액을 문자열이나 정수로 받을 수 있지만, [`TransactionDetails`](../budget_app/models.py#L103-L109)에 담긴 금액은 정수입니다. 이 차이를 선언만 보고 알 수 있었습니다. 실제로 생성자에 문자열 금액을 넘긴 예시를 `mypy`로 검사하니 실행 전에 잘못된 인자를 짚어 줬습니다. **타입 힌트 자체는 값을 변환하거나 오류를 출력하지 않습니다.**”
 
-**자동 시연**　`python demo.py 3-3 --step` · [이 문항의 시연 코드](../demo.py#L389)
+**자동 시연**　`python demo.py 3-3 --step` · [선언과 실제 값 비교](../demo.py#L389-L432) · 아래의 정적 검사는 데모와 별도로 실행했습니다.
 
-**① 어떤 실수를 예방할 수 있나요?**
+#### ① 사람이 읽을 때 무엇이 편해지나요?
 
-타입 힌트는 변수나 함수가 어떤 자료형을 기대하는지 적어 두는 표시입니다. [거래 모델](../budget_app/models.py#L103-L109)은 금액으로 `int`를 요구합니다. [CSV 가져오기](../budget_app/csv_io.py#L27-L31)에서는 문자열을 [`TransactionDetails.from_input()`](../budget_app/models.py#L120-L127)에 넘깁니다. 이 함수가 `positive_int()`로 금액을 정수로 변환합니다.
+예를 들어 CSV에서 읽은 `"15000"`을 어디에 넘길지 결정할 때 함수 본문을 끝까지 읽지 않아도 됩니다.
+
+| 실제 선언 | 읽는 방법 | 코드를 작성할 때 내릴 판단 |
+| --- | --- | --- |
+| [`from_input(..., amount: str \| int, ...) -> TransactionDetails`](../budget_app/models.py#L120-L127) | `\|`는 둘 중 하나, `->` 뒤는 반환할 값의 타입입니다. | CSV 문자열을 이 함수에 넘기면 거래 내용 객체를 받습니다. |
+| [`TransactionDetails.amount: int`](../budget_app/models.py#L103-L109) | 거래 객체의 금액은 정수로 다룹니다. | 생성자를 직접 쓸 때는 정수를 넘기고, 합산할 때는 다시 변환할 필요가 없습니다. |
+| [`search(...) -> Iterator[Transaction]`](../budget_app/service.py#L111-L116) | 순회할 때마다 거래 한 건을 받습니다. | 전체 합계는 `for`로 구하고 첫 건만 필요하면 `next(rows, None)`을 씁니다. |
+| [`usage_rate -> Decimal \| None`](../budget_app/service.py#L39-L43) | 예산이 없으면 사용률도 없습니다. | [CLI](../budget_app/cli.py#L132-L138)에서 `None`인지 확인한 뒤 퍼센트를 표시합니다. 예산 미설정과 사용률 0%를 구별합니다. |
 
 <details>
-<summary>코드 보기 · CSV 문자열을 정수 금액으로 변환</summary>
+<summary>실제 선언과 사용처 보기 · 입력, 거래 금액, 검색, 예산 사용률</summary>
 
-[budget_app/csv_io.py · 27–31행](../budget_app/csv_io.py#L27-L31)
+[budget_app/models.py · 103–109행](../budget_app/models.py#L103-L109)
 
 ```python
-details = TransactionDetails.from_input(
-    row["type"], row["category"], row["amount"], row.get("memo") or "", row.get("tags") or "",
-)
-require_category(details.category, categories)
-yield Transaction.create(valid_date(row["date"]), details)
+@dataclass(frozen=True)
+class TransactionDetails:
+    type: TransactionType
+    amount: int
+    category: str
+    memo: str = ""
+    tags: tuple[str, ...] = ()
 ```
 
 [budget_app/models.py · 120–127행](../budget_app/models.py#L120-L127)
@@ -2408,6 +2417,78 @@ def from_input(kind: str, category: str, amount: str | int, memo: str = "", tags
         amount=positive_int(amount, "금액") if isinstance(amount, str) else amount,
         category=category, memo=memo, tags=split_tags(tags),
     )
+```
+
+[budget_app/service.py · 111–116행](../budget_app/service.py#L111-L116)
+
+```python
+def search(self, criteria: TransactionFilter) -> Iterator[Transaction]:
+    """최신순 일치 거래를 전달한다. 저장 레코드가 손상되면 LedgerError가 발생한다."""
+    with closing(self.repository.iter_transactions()) as transactions:
+        for transaction in transactions:
+            if criteria.matches(transaction):
+                yield transaction
+```
+
+[budget_app/service.py · 39–43행](../budget_app/service.py#L39-L43)
+
+```python
+@property
+def usage_rate(self) -> Decimal | None:
+    if self.budget is None:
+        return None
+    return Decimal(self.expense) * 100 / self.budget
+```
+
+[budget_app/cli.py · 132–138행](../budget_app/cli.py#L132-L138)
+
+```python
+used = report.usage_rate
+if used is not None:
+    print(f"예산: {report.budget:,}원 (사용률 {used:.1f}%)")
+    if report.over_budget_by:
+        print(f"[경고] 예산 초과 ({report.over_budget_by:,}원)")
+    else:
+        print("예산 초과 아님")
+```
+
+</details>
+
+#### ② 오류는 누가 발견하고 누가 출력하나요?
+
+아래는 타입 힌트만 남긴 **설명용 예시**입니다. 파이썬은 `int`라고 적힌 변수에 문자열을 넣어도 이 대입 자체를 막지 않습니다.
+
+```python
+amount: int = "15000"
+print(type(amount).__name__)  # str
+```
+
+| 시점 | 담당 | 실제 동작 |
+| --- | --- | --- |
+| 코드를 읽을 때 | 개발자와 편집기 | `amount: int`에서 작성자가 기대한 자료형을 파악합니다. |
+| 실행 전 검사를 할 때 | 정적 타입 검사기 `mypy` | 코드를 실행하지 않고 선언과 사용법을 비교해 개발자에게 진단을 보여 줍니다. |
+| 앱이 입력을 받을 때 | [`positive_int()`와 `require_positive()`](../budget_app/models.py#L40-L58) | 문자열을 정수로 변환하고 0 이하이면 `LedgerError`를 발생시킵니다. |
+| 사용자에게 실패를 알릴 때 | [`handle_errors()`](../budget_app/cli.py#L28-L48) | 예외를 받아 `[오류]`와 `[힌트]`를 표준 오류에 출력하고 종료 코드 1을 반환합니다. |
+
+**실제 예산 명령으로 확인한 결과**　`0`은 정수라서 `int`라는 조건을 만족합니다. 예산은 양수여야 한다는 규칙 때문에 [예산 입력 단계](../budget_app/cli.py#L146-L150)에서 거부됩니다.
+
+```text
+python -m budget_app --data-dir demo-data/type-demo budget set --month 2024-01 --amount 0
+[오류] 예산 값이 올바르지 않습니다 (0).
+[힌트] 0보다 큰 정수를 입력하세요. 예: 15000
+```
+
+<details>
+<summary>코드 보기 · 예산 입력 → 양수 검사 → 예외 발생 → 메시지 출력</summary>
+
+[budget_app/cli.py · 146–150행](../budget_app/cli.py#L146-L150)
+
+```python
+def set_budget(service: LedgerService, args: argparse.Namespace) -> None:
+    month = valid_month(args.month)
+    amount = positive_int(args.amount, "예산")
+    service.set_budget(month, amount)
+    print(f"[저장 완료] {month} 예산 {amount:,}원")
 ```
 
 [budget_app/models.py · 52–58행](../budget_app/models.py#L52-L58)
@@ -2431,7 +2512,103 @@ def require_positive(value: int, field: str) -> int:
     return value
 ```
 
+[budget_app/cli.py · 28–48행](../budget_app/cli.py#L28-L48)
+
+```python
+def handle_errors(function: Callable[P, int]) -> Callable[P, int]:
+    @wraps(function)
+    def wrapped(*args: P.args, **kwargs: P.kwargs) -> int:
+        exit_code = 1
+        try:
+            return function(*args, **kwargs)
+        except LedgerError as error:
+            reason, hint = str(error), error.hint
+        except (KeyboardInterrupt, EOFError) as error:
+            reason, hint = "입력이 중단되었습니다.", "명령을 다시 실행하고 입력을 끝까지 완료하세요."
+            exit_code = 130 if isinstance(error, KeyboardInterrupt) else 1
+        except UnicodeDecodeError as error:
+            reason, hint = f"UTF-8 데이터를 읽을 수 없습니다 ({error.reason}).", "파일을 UTF-8로 저장한 뒤 다시 시도하세요."
+        except OSError as error:
+            reason, hint = f"파일 또는 장치에 접근할 수 없습니다 ({error}).", "경로, 접근 권한, 여유 공간과 다른 프로그램에서 파일을 열었는지 확인하세요."
+        except Exception as error:
+            reason, hint = f"처리 중 오류가 발생했습니다 ({type(error).__name__}: {error}).", "입력과 저장 폴더를 확인한 뒤 다시 실행하세요."
+        print(f"[오류] {printable(reason)}", file=sys.stderr)
+        print(f"[힌트] {printable(hint)}", file=sys.stderr)
+        return exit_code
+```
+
 </details>
+
+**그럼 생성자에 문자열을 넣으면 왜 실행 중에도 거부되나요?**　[`__post_init__()`](../budget_app/models.py#L111-L118)이 객체를 만들 때 `require_positive()`를 직접 호출하기 때문입니다. 타입 힌트를 그대로 두고 이 검사를 빼면 `amount: int`만으로 문자열을 차단할 수 없습니다.
+
+<details>
+<summary>코드 보기 · 모델의 직접 검사와 잘못된 인자를 넣은 테스트</summary>
+
+[budget_app/models.py · 111–118행](../budget_app/models.py#L111-L118)
+
+```python
+def __post_init__(self) -> None:
+    require_positive(self.amount, "금액")
+    object.__setattr__(self, "type", valid_type(self.type))
+    object.__setattr__(self, "category", valid_category(self.category))
+    if not isinstance(self.memo, str) or not isinstance(self.tags, tuple) or not all(
+        isinstance(tag, str) for tag in self.tags
+    ):
+        raise LedgerError("메모 또는 태그 형식이 올바르지 않습니다.", "문자열 메모와 문자열 튜플을 사용하세요.")
+```
+
+[tests/test_service.py · 30–38행](../tests/test_service.py#L30-L38)
+
+```python
+def test_direct_transaction_validation(self):
+    before = self.files.transactions.read_bytes()
+    for amount in (0, -1, True, 1.5, "1000"):
+        with self.subTest(amount=amount), self.assertRaises(LedgerError):
+            self.service.add("2024-01-01", TransactionDetails("expense", amount, "food"))
+    with self.assertRaises(LedgerError):
+        self.service.update(self.item.id, {"amount": "0"})
+    self.assertEqual(self.files.transactions.read_bytes(), before)
+    self.assertEqual(list(self.service.latest(1)), [self.item])
+```
+
+</details>
+
+#### ③ 정적 검사로 실제로 어떤 실수를 찾았나요?
+
+앱의 클래스와 함수를 가져온 예제에 다섯 가지 호출을 작성하고 **mypy 2.5.0으로 검사해 네 가지 오류**를 확인했습니다. 마지막 0원 예시가 두 검사 방식의 차이를 보여 줍니다.
+
+| 검사한 예 | 정적 검사 결과 | 수정 방법 |
+| --- | --- | --- |
+| 거래 생성자에 `"15000"` 전달 | `str`을 받았지만 `int`가 필요함 | [`from_input()`](../budget_app/models.py#L120-L127)으로 변환하거나 정수 전달 |
+| 거래 유형을 `"expnese"`로 오타 | 허용된 두 문자열에 없음 | [`Literal` 선언](../budget_app/models.py#L11)에 맞춰 `"expense"` 사용 |
+| `service.search(...)[0]` | 반복자에 인덱스로 접근할 수 없음 | [검색 결과](../budget_app/service.py#L111-L116)를 순회하거나 `next` 사용 |
+| `report.usage_rate + 1` | `None`일 가능성이 있음 | [표시 코드](../budget_app/cli.py#L132-L138)처럼 먼저 `is not None` 확인 |
+| 거래 생성자에 `0` 전달 | **정적 오류 없음** | [실행 중 양수 검사](../budget_app/models.py#L40-L43)에서 거부 |
+
+<details>
+<summary>검사에 사용한 코드와 재현 명령 보기</summary>
+
+아래 코드를 프로젝트 루트의 `probe.py`로 저장하고 `mypy`가 설치된 환경에서 `python -m mypy --follow-imports=silent probe.py`를 실행합니다. 검사 대상은 이 예제 파일입니다. `mypy`는 가계부 실행에 필요한 패키지가 아닙니다.
+
+```python
+from budget_app.models import TransactionDetails, TransactionFilter
+from budget_app.service import LedgerService, MonthlySummary
+
+def example(service: LedgerService, report: MonthlySummary) -> None:
+    TransactionDetails("expense", "15000", "food")
+    TransactionDetails("expnese", 15000, "food")
+    service.search(TransactionFilter())[0]
+    print(report.usage_rate + 1)
+    TransactionDetails("expense", 0, "food")
+```
+
+결과는 `Found 4 errors in 1 file (checked 1 source file)`입니다. 예제 함수를 호출하지 않아도 검사기가 본문을 분석합니다.
+
+</details>
+
+#### ④ 데모에서 45,000원이 나온 것은 무엇을 확인한 건가요?
+
+**코드에 적어 둔 타입과 변환 결과가 일치하는지 확인했습니다.** [시연 코드](../demo.py#L397-L408)는 `get_type_hints()`로 선언을 읽고 `type()`으로 각 금액의 실제 자료형을 확인합니다. 두 값이 모두 `int`인지, 합계가 맞는지 별도로 비교합니다. `get_type_hints()`는 선언을 읽는 역할만 합니다.
 
 | [샘플 식비 두 건](../examples/january.csv#L2-L5) | 더하는 식 | 결과 |
 | --- | --- | --- |
@@ -2482,23 +2659,10 @@ print("[검증] 두 값 모두 int입니다. 변환은 positive_int()가 수행�
 
 </details>
 
-**② 검색 결과는 어떻게 사용해야 하나요?**
-
-[`search()`의 반환형](../budget_app/service.py#L111-L116)은 `Iterator[Transaction]`입니다. 거래를 한 건씩 꺼낼 수 있으므로 [월별 요약](../budget_app/service.py#L118-L130)은 `for`문으로 순회하며 `transaction.amount`를 더합니다. 데모에서도 식비만 검색해 더한 값과 월 요약의 식비가 **각각 45,000원**인지 비교했습니다.
+[CSV 리더](../budget_app/csv_io.py#L27-L31)가 `from_input()`에 문자열을 넘기면 `positive_int()`가 정수로 바꿉니다. [검색 합계와 월별 요약](../demo.py#L414-L421)에서도 식비가 각각 **45,000원**이었습니다. 이어서 [잘못된 금액 시연](../demo.py#L425-L431)에서 `"0"`, `"-1"`, `"1.5"`를 모두 거부했습니다.
 
 <details>
-<summary>코드 보기 · search가 내보낸 거래를 summary가 합산하는 과정</summary>
-
-[budget_app/service.py · 111–116행](../budget_app/service.py#L111-L116)
-
-```python
-def search(self, criteria: TransactionFilter) -> Iterator[Transaction]:
-    """최신순 일치 거래를 전달한다. 저장 레코드가 손상되면 LedgerError가 발생한다."""
-    with closing(self.repository.iter_transactions()) as transactions:
-        for transaction in transactions:
-            if criteria.matches(transaction):
-                yield transaction
-```
+<summary>코드 보기 · 검색 합계와 월 요약 비교, 잘못된 금액 거부</summary>
 
 [budget_app/service.py · 118–130행](../budget_app/service.py#L118-L130)
 
@@ -2531,27 +2695,6 @@ check(total == food == sum(amounts), "식비 합계 불일치")
 print("[검증] CSV 변환값, 검색 합계, 월 요약의 식비가 일치합니다.")
 ```
 
-</details>
-
-**③ 타입 힌트가 잘못된 금액까지 막아 주나요?**
-
-아니요. `0`과 `-1`도 정수입니다. [`positive_int()`](../budget_app/models.py#L52-L58)가 입력을 검사하고 양수만 반환합니다. 데모에서 `0`, `-1`, `1.5`를 모두 거부했고, [CLI 테스트](../tests/test_cli.py#L121-L131)에서는 잘못된 입력 후 거래 파일이 바뀌지 않은 것도 확인했습니다.
-
-<details>
-<summary>코드 보기 · 양수 검사와 실패 시 원본 보존 테스트</summary>
-
-[budget_app/models.py · 52–58행](../budget_app/models.py#L52-L58)
-
-```python
-def positive_int(value: str, field: str) -> int:
-    try:
-        if re.fullmatch(r"[0-9]+", value.strip()):
-            return require_positive(int(value), field)
-    except ValueError:
-        pass
-    raise LedgerError(f"{field} 값이 올바르지 않습니다 ({value!r}).", "0보다 큰 정수를 입력하세요. 예: 15000")
-```
-
 [demo.py · 425–431행](../demo.py#L425-L431)
 
 ```python
@@ -2564,51 +2707,54 @@ for raw in ("0", "-1", "1.5"):
         raise RuntimeError("잘못된 금액 허용")
 ```
 
-[tests/test_cli.py · 121–131행](../tests/test_cli.py#L121-L131)
-
-```python
-def test_validation_and_interrupted_input_preserve_existing_data(self) -> None:
-    self.register("food")
-    self.add("2024-01-15")
-    before = self.files.transactions.read_bytes()
-    bad_inputs = ("2023-02-29\n", "2024-1-15\n", "2024-01-15\nother\n",
-                  "2024-01-15\nexpense\nunknown\n", "2024-01-15\nexpense\nfood\n-1\n",
-                  "2024-01-15\nexpense\nfood\n0\n", "2024-01-15\nexpense\nfood\n1.5\n", "2024-01-15\n")
-    for value in bad_inputs:
-        with self.subTest(value=value):
-            self.run_cli("add", input_text=value, code=1)
-            self.assertEqual(self.files.transactions.read_bytes(), before)
-```
-
 </details>
 
-<details>
-<summary>추가 질문 · 정적 타입 검사로 어떤 실수를 찾을 수 있고, 단점은 무엇인가요?</summary>
+#### ⑤ 타입 힌트의 단점이나 한계는 무엇인가요?
 
-정적 타입 검사기는 실행 전에 선언과 사용법을 비교합니다. 예를 들어 아래 두 줄은 검사기가 지적할 수 있는 **잘못된 사용 예시**입니다.
+- **선언을 실제 동작과 함께 관리해야 합니다.** 예를 들어 [`iter_transactions()`](../budget_app/storage.py#L140-L147)는 제너레이터를 반환하지만 `Iterator[Transaction]`으로만 표시했습니다. 이 선언은 반복할 수 있다는 사실만 알려 주므로 [`closing()`](../budget_app/storage.py#L149-L154)에 필요한 `close()`가 있는지 검사기가 확인할 수 없습니다.
+- **복잡한 타입은 읽기 어렵습니다.** [진단 모듈](../budget_app/diagnostics.py#L9-L14)은 인자를 받아 종료 코드를 반환하는 함수 타입에 `Command`라는 이름을 붙여 반복을 줄였습니다.
+- **입력값의 업무 규칙은 별도로 검사해야 합니다.** 0원처럼 자료형이 맞아도 허용되지 않는 값이 있어 실행 중 검증과 테스트를 함께 유지합니다.
+
+<details>
+<summary>코드 보기 · 반복자 선언과 close 사용 지점, 함수 타입 별칭</summary>
+
+[budget_app/storage.py · 140–154행](../budget_app/storage.py#L140-L154)
 
 ```python
-TransactionDetails("expense", "15000", "food")  # 금액 자리에 str 전달
-service.search(criteria)[0]  # Iterator는 인덱스 접근을 보장하지 않음
+def iter_transactions(self) -> Iterator[Transaction]:
+    previous_key: tuple[str, str, str] | None = None
+    with closing(read_rows(self.path, Transaction.from_row)) as rows:
+        for transaction in rows:
+            if previous_key is not None and transaction.order_key >= previous_key:
+                raise LedgerError("거래 저장 파일의 순서가 올바르지 않거나 동일한 거래가 반복됩니다.", "정상 백업으로 복구하거나 CSV로 작성해 import 하세요.")
+            previous_key = transaction.order_key
+            yield transaction
+
+def get(self, transaction_id: str) -> Transaction:
+    with closing(self.iter_transactions()) as rows:
+        for transaction in rows:
+            if transaction.id == transaction_id:
+                return transaction
+    raise LedgerError(f"해당 ID의 거래가 없습니다 ({transaction_id!r}).", "list 또는 search로 거래 ID를 확인하세요.")
 ```
 
-실제 시연에서는 [`get_type_hints()`](../demo.py#L397-L408)로 선언을 읽고 실제 값과 대조했습니다. 정적 타입 검사기는 별도로 실행하지 않았습니다. 문자열 금액을 직접 생성자에 넘기는 예시는 현재 `__post_init__()`에서도 거부합니다.
-
-타입 힌트의 단점은 구현을 바꿀 때 선언도 함께 관리해야 하고, 복잡한 타입은 읽기 힘들다는 점입니다. [진단 모듈](../budget_app/diagnostics.py#L9-L14)은 반복되는 함수 타입에 `Command`라는 이름을 붙여 선언을 짧게 유지합니다.
+[budget_app/diagnostics.py · 9–14행](../budget_app/diagnostics.py#L9-L14)
 
 ```python
 Command = Callable[[argparse.Namespace], int]
+
+
+def log_execution(function: Command) -> Command:
+    @wraps(function)
+    def wrapped(args: argparse.Namespace) -> int:
 ```
 
 </details>
 
 <details>
-<summary>실행 명령 보기 · 세 단계 시연과 원본 보존 테스트</summary>
+<summary>프로젝트 전체의 정적 검사 결과와 예제 검사의 차이</summary>
 
-```powershell
-python demo.py 3-3 --step
-python -m unittest discover -s tests -k validation_and_interrupted -v
-```
+Windows, Python 3.12.10, mypy 2.5.0에서 `python -m mypy budget_app`을 별도로 실행한 결과는 **3개 파일에서 진단 18건**입니다. 위 예제에서 의도적으로 만든 오류 4건과 별개입니다. [반복자와 closing](../budget_app/storage.py#L140-L154), [운영체제별 잠금 함수](../budget_app/storage.py#L67-L76), [Parser.error의 반환형](../budget_app/cli.py#L52-L54)에서 발생했습니다. 정적 검사 결과만으로 실행 중 같은 수의 실패가 발생한다고 판단할 수는 없습니다.
 
 </details>
 
